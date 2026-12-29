@@ -234,6 +234,7 @@ jobs:
   publish:
     name: Attest & Publish to NuGet.org
     needs: [build-and-pack]
+    if: always() && needs.build-and-pack.result == 'success'
     runs-on: ubuntu-latest
     environment: nuget-release
     permissions:

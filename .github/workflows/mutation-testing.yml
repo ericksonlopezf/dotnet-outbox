@@ -315,19 +315,24 @@ jobs:
             const numScore = parseFloat(overallScore);
 
             let statusLabel = '❌ FAILED';
+            let asciiStatusLabel = 'FAILED';
             if (allPassed && totalMutants > 0 && numScore >= 100) {
               statusLabel = '✅ HIGH';
+              asciiStatusLabel = 'HIGH';
             } else if (allPassed && totalMutants > 0 && numScore >= 98) {
               statusLabel = '🟡 LOW';
+              asciiStatusLabel = 'LOW';
             } else if (allPassed && totalMutants > 0 && numScore >= breakThreshold) {
               statusLabel = '🟠 WARNING';
+              asciiStatusLabel = 'WARNING';
             } else {
               statusLabel = '❌ FAILED';
+              asciiStatusLabel = 'FAILED';
               allPassed = false;
             }
 
             const state = allPassed ? 'success' : 'failure';
-            const description = `Score: ${overallScore}% (${packages.filter(p => p.passed_break || p.passed).length}/${expectedCount} packages >= ${breakThreshold}%) - ${statusLabel}`;
+            const description = `Score: ${overallScore}% (${packages.filter(p => p.passed_break || p.passed).length}/${expectedCount} packages >= ${breakThreshold}%) - ${asciiStatusLabel}`;
 
             let md = `\n# Consolidated Stryker Mutation Testing Gate\n\n`;
             md += `| Package | Score | Killed / Total | Status |\n`;

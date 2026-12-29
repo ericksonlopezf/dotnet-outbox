@@ -146,9 +146,10 @@ async function verifyMutationGate({ github, context, core }) {
     console.log(`[INFO] Could not search commit history on main: ${err.message}`);
   }
 
-  // 2. If not found via commit status, query completed workflow runs of mutation-testing.yml strictly on main
-  if (!evaluatedCommit) {
-    console.log(`[INFO] Searching completed workflow runs for 'mutation-testing.yml' strictly on 'main'...`);
+  // 2. Also query completed workflow runs of mutation-testing.yml strictly on main
+  //    and select whichever Stryker evaluation on main is chronologically newest.
+  if (github?.rest?.actions?.listWorkflowRuns) {
+    console.log(`[INFO] Checking completed workflow runs for 'mutation-testing.yml' strictly on 'main'...`);
     try {
       const runsResp = await github.rest.actions.listWorkflowRuns({
         owner,
@@ -160,20 +161,22 @@ async function verifyMutationGate({ github, context, core }) {
       });
 
       const runs = runsResp.data.workflow_runs || [];
-      const successfulRun = runs.find(r => r.conclusion === 'success');
-      const selectedRun = successfulRun || runs[0];
+      const latestCompletedRun = runs.find(
+        r => r.conclusion && r.conclusion !== 'cancelled' && r.conclusion !== 'skipped'
+      );
 
-      if (selectedRun) {
-        evaluatedCommit = selectedRun.head_sha;
-        statusState = selectedRun.conclusion === 'success' ? 'success' : 'failure';
-        executionDate = selectedRun.updated_at || selectedRun.created_at;
-        runUrl = selectedRun.html_url;
-        evaluationSource = `workflow_run (${selectedRun.id} on main)`;
+      if (latestCompletedRun) {
+        const runDate = latestCompletedRun.updated_at || latestCompletedRun.created_at;
+        const runTs = runDate ? new Date(runDate).getTime() : 0;
+        const currentTs = executionDate ? new Date(executionDate).getTime() : 0;
 
-        if (selectedRun.conclusion === 'success') {
-          mutationScore = 100.0;
-        } else {
-          mutationScore = 0.0;
+        if (!evaluatedCommit || (runTs > 0 && runTs > currentTs)) {
+          evaluatedCommit = latestCompletedRun.head_sha;
+          statusState = latestCompletedRun.conclusion === 'success' ? 'success' : 'failure';
+          executionDate = runDate;
+          runUrl = latestCompletedRun.html_url;
+          evaluationSource = `workflow_run (${latestCompletedRun.id} on main)`;
+          mutationScore = latestCompletedRun.conclusion === 'success' ? thresholds.break : 0.0;
         }
       }
     } catch (err) {

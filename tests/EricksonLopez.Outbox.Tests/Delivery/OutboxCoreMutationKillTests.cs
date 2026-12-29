@@ -486,12 +486,32 @@ public sealed partial class OutboxCoreMutationKillTests
         var capturedScopes = new List<OutboxDispatchTenantContext>();
         accessor.BeginScope(Arg.Do<OutboxDispatchTenantContext>(c => capturedScopes.Add(c))).Returns(Substitute.For<IDisposable>());
 
+        var renewedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var markFailedCount = 0;
+        var twoFailuresRecordedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renewCalls = new List<(IReadOnlyList<OutboxMessage> Msgs, CancellationToken Ct)>();
         var failedCts = new List<bool>();
         var repo = new FakeRepository
         {
-            OnRenew = (msgs, ct) => renewCalls.Add((msgs, ct)),
-            OnMarkFailed = ct => failedCts.Add(ct.IsCancellationRequested)
+            OnRenew = (msgs, ct) =>
+            {
+                lock (renewCalls)
+                {
+                    renewCalls.Add((msgs, ct));
+                }
+                renewedTcs.TrySetResult();
+            },
+            OnMarkFailed = ct =>
+            {
+                lock (failedCts)
+                {
+                    failedCts.Add(ct.IsCancellationRequested);
+                }
+                if (Interlocked.Increment(ref markFailedCount) >= 2)
+                {
+                    twoFailuresRecordedTcs.TrySetResult();
+                }
+            }
         };
 
         var sc = new ServiceCollection();
@@ -545,8 +565,13 @@ public sealed partial class OutboxCoreMutationKillTests
             selector,
             accessor);
 
+        var publishEnteredTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var publishTcs = new TaskCompletionSource<DispatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        routedPub.OnPublishRaw = (_, _, _) => publishTcs.Task;
+        routedPub.OnPublishRaw = (_, _, _) =>
+        {
+            publishEnteredTcs.TrySetResult();
+            return publishTcs.Task;
+        };
 
         // Message with future CreatedAt (tests clock-skew clamping >= 0), tenant-only via header, and tracestate header
         var mTenant = new OutboxMessage(
@@ -557,19 +582,22 @@ public sealed partial class OutboxCoreMutationKillTests
         using var loopCts = new CancellationTokenSource();
         var runTask = channel.ProcessMessagesAsync(loopCts.Token);
         await channel.WriteAsync(mTenant, CancellationToken.None);
-        await Task.Delay(30);
+        await publishEnteredTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // At 40ms (<50ms floor): renewal MUST NOT fire yet; at +15ms (=55ms): renewal MUST fire!
         clock.Advance(TimeSpan.FromMilliseconds(40));
-        await Task.Delay(30);
+        await Task.Delay(15);
         renewCalls.Should().BeEmpty();
 
         clock.Advance(TimeSpan.FromMilliseconds(15));
-        await Task.Delay(40);
+        await renewedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
         renewCalls.Should().ContainSingle();
 
         publishTcs.SetResult(DispatchResult.Ok());
-        await Task.Delay(40);
+        for (int spin = 0; spin < 100 && queueDurations.IsEmpty; spin++)
+        {
+            await Task.Delay(10);
+        }
 
         capturedScopes.Should().ContainSingle(s => s.TenantId == "hdr-t1" && s.CompanyId == null && s.ExecutionPlane == "TENANT");
         queueDurations.Should().Contain(d => d >= 0.0);
@@ -584,9 +612,8 @@ public sealed partial class OutboxCoreMutationKillTests
         };
         var mControl = new OutboxMessage(Guid.NewGuid(), "ctrl.evt", new byte[] { 1 }, null, null, ReadOnlyMemory<byte>.Empty, clock.GetUtcNow(), null, null, OutboxMessageStatus.InFlight, 0, null);
         await channel.WriteAsync(mCompany, CancellationToken.None);
-        await Task.Delay(30);
         await channel.WriteAsync(mControl, CancellationToken.None);
-        await Task.Delay(30);
+        await twoFailuresRecordedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         capturedScopes.Should().Contain(s => s.CompanyId == "comp-only" && s.ExecutionPlane == "TENANT");
         capturedScopes.Should().Contain(s => s.TenantId == null && s.CompanyId == null && s.ExecutionPlane == "CONTROL");
@@ -607,16 +634,21 @@ public sealed partial class OutboxCoreMutationKillTests
             new DefaultErrorSanitizer(),
             clock);
 
+        var holdEnteredTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var tcsHold = new TaskCompletionSource<DispatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        defaultPub.OnPublishRaw = (_, _, _) => tcsHold.Task;
+        defaultPub.OnPublishRaw = (_, _, _) =>
+        {
+            holdEnteredTcs.TrySetResult();
+            return tcsHold.Task;
+        };
 
         using var noLeaseCts = new CancellationTokenSource();
         var runNoLease = channelNoLease.ProcessMessagesAsync(noLeaseCts.Token);
         await channelNoLease.WriteAsync(mControl, CancellationToken.None);
-        await Task.Delay(30);
+        await holdEnteredTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
         int renewBefore = renewCalls.Count;
         clock.Advance(TimeSpan.FromSeconds(10));
-        await Task.Delay(30);
+        await Task.Delay(15);
         renewCalls.Count.Should().Be(renewBefore);
 
         // Cancel loop while message fails -> HandleFailureAsync uses non-canceled 5s grace token
@@ -624,6 +656,212 @@ public sealed partial class OutboxCoreMutationKillTests
         tcsHold.SetResult(DispatchResult.FailAndRetry(new InvalidOperationException("err")));
         await runNoLease;
         failedCts.Should().Contain(false);
+    }
+
+    [Fact]
+    public async Task CoreRemainingSurvivors_GuardsActivityErrorsHeaderPrecedenceAndBackoffNaN_KilledDeterministically()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var dummyConn = Substitute.For<DbConnection>();
+        var dummyDbTx = Substitute.For<DbTransaction>();
+
+        // 1. AmbientOutboxTransactionContextAccessor.BeginScope(DbConnection, DbTransaction) null guards
+        var txAccessor = new AmbientOutboxTransactionContextAccessor();
+        var nullConnAct = () => txAccessor.BeginScope(null!, dummyDbTx);
+        var nullTxAct = () => txAccessor.BeginScope(dummyConn, null!);
+        nullConnAct.Should().Throw<ArgumentNullException>();
+        nullTxAct.Should().Throw<ArgumentNullException>();
+
+        // 2. ScopedOutboxCollector.FlushBeforeCommitAsync(DbConnection, DbTransaction) null guards
+        var serializer = new NativeAotJsonSerializer(new TestOutboxJsonContext(new JsonSerializerOptions()));
+        var resolver = Substitute.For<IOutboxMessageTypeResolver>();
+        resolver.TryGetAlias(typeof(PayloadItem), out Arg.Any<string?>()).Returns(ci =>
+        {
+            ci[1] = "payload.item";
+            return true;
+        });
+        var runtimeOpts = Options.Create(new OutboxRuntimeOptions { IncludeMessageTypeTag = true });
+        var metrics = new OutboxMetrics();
+        var baseRepo = new FakeRepository();
+        var collector = new ScopedOutboxCollector(baseRepo, serializer, resolver, runtimeOpts, metrics, clock);
+        Func<Task> flushNullConn = async () => await collector.FlushBeforeCommitAsync(null!, dummyDbTx);
+        Func<Task> flushNullTx = async () => await collector.FlushBeforeCommitAsync(dummyConn, null!);
+        await flushNullConn.Should().ThrowAsync<ArgumentNullException>();
+        await flushNullTx.Should().ThrowAsync<ArgumentNullException>();
+
+        // 3. OutboxMessageBuilder.WithCompanyId null guard
+        var outbox = new DefaultOutbox(baseRepo, serializer, resolver, runtimeOpts, metrics, clock);
+        using (var builder = outbox.Publish(new PayloadItem("company-guard")))
+        {
+            var nullCompanyAct = () => builder.WithCompanyId(null!);
+            nullCompanyAct.Should().Throw<ArgumentNullException>();
+        }
+
+        // 4. OutboxOptions.UseBroker(IBrokerPublisher) registers publisher singleton in Services
+        var services = new ServiceCollection();
+        var brokerStub = new TestBrokerStub();
+        services.AddOutbox(opts => opts.UseBroker(brokerStub));
+        using (var provider = services.BuildServiceProvider())
+        {
+            provider.GetService<IBrokerPublisher>().Should().BeSameAs(brokerStub);
+        }
+
+        // 5. DefaultErrorSanitizer AggregateException recursion depth + 1 cap at depth 16
+        Exception deepEx = new InvalidOperationException("leaf-beyond-depth-16");
+        for (int i = 18; i >= 1; i--)
+        {
+            deepEx = new FixedMessageAggregateException($"agg-lvl-{i}", deepEx);
+        }
+        var sanitizedDeep = new DefaultErrorSanitizer().Sanitize(deepEx);
+        sanitizedDeep.Should().Contain("agg-lvl-1").And.Contain("agg-lvl-16").And.NotContain("leaf-beyond-depth-16");
+
+        // 6. Retry policies NaN clamping to 24h max delay
+        var expRetryNaN = new ExponentialBackoffRetryPolicy(TimeSpan.FromSeconds(1), MaxAttempts: 5, Factor: double.NaN);
+        expRetryNaN.GetNextDelay(2).Should().Be(TimeSpan.FromHours(24));
+
+        var jitterNaN = new JitterRetryPolicy(TimeSpan.FromSeconds(1), MaxAttempts: 5, Factor: double.NaN, MaxDelay: null, JitterFactor: 0.0);
+        jitterNaN.GetNextDelay(2).Should().Be(TimeSpan.FromHours(24));
+
+        // 7. DefaultOutbox header precedence: explicit x-tenant-id / x-company-id / company-id entries must NOT be overwritten
+        var capturedMessages = new List<OutboxMessage>();
+        var captureRepo = new FakeRepository { OnInsert = m => capturedMessages.Add(m) };
+        var captureOutbox = new DefaultOutbox(captureRepo, serializer, resolver, runtimeOpts, metrics, clock);
+        var tx = new DummyTx();
+
+        var metaTenant = new OutboxMessageMetadata(
+            null, null, null,
+            entries: new[] { new MetadataEntry("x-tenant-id", "hdr-tenant") },
+            tenantId: "prop-tenant");
+        await captureOutbox.StoreAsync(new PayloadItem("t1"), tx, metaTenant, null);
+        using (var doc1 = JsonDocument.Parse(capturedMessages[^1].Headers))
+        {
+            doc1.RootElement.GetProperty("x-tenant-id").GetString().Should().Be("hdr-tenant");
+        }
+
+        var metaCompanyX = new OutboxMessageMetadata(
+            null, null, null,
+            tenantId: null,
+            companyId: "prop-company",
+            entries: new[] { new MetadataEntry("x-company-id", "hdr-company") });
+        await captureOutbox.StoreAsync(new PayloadItem("c1"), tx, metaCompanyX, null);
+        using (var doc2 = JsonDocument.Parse(capturedMessages[^1].Headers))
+        {
+            doc2.RootElement.GetProperty("x-company-id").GetString().Should().Be("hdr-company");
+        }
+
+        var metaCompanyPlain = new OutboxMessageMetadata(
+            null, null, null,
+            tenantId: null,
+            companyId: "prop-company-plain",
+            entries: new[] { new MetadataEntry("company-id", "hdr-company-plain") });
+        await captureOutbox.StoreAsync(new PayloadItem("c2"), tx, metaCompanyPlain, null);
+        using (var doc3 = JsonDocument.Parse(capturedMessages[^1].Headers))
+        {
+            doc3.RootElement.GetProperty("company-id").GetString().Should().Be("hdr-company-plain");
+            doc3.RootElement.TryGetProperty("x-company-id", out _).Should().BeFalse();
+        }
+
+        // 8. DefaultOutbox StoreAsync single-message metric recording + synchronous & asynchronous InsertAsync error Activity status
+        var singleMetricTags = new List<KeyValuePair<string, object?>>();
+        using var ml = new MeterListener();
+        ml.InstrumentPublished = (inst, l) =>
+        {
+            if (inst.Meter.Name == "EricksonLopez.Outbox" && inst.Name == "messaging.outbox.store.duration")
+            {
+                l.EnableMeasurementEvents(inst);
+            }
+        };
+        ml.SetMeasurementEventCallback<double>((_, _, tags, _) =>
+        {
+            foreach (var tag in tags)
+            {
+                singleMetricTags.Add(tag);
+            }
+        });
+        ml.Start();
+
+        var stoppedActivities = new List<Activity>();
+        using (var outboxListener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == "EricksonLopez.Outbox",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = a => stoppedActivities.Add(a)
+        })
+        {
+            ActivitySource.AddActivityListener(outboxListener);
+
+            await captureOutbox.StoreAsync(new PayloadItem("single-ok"), tx, default, null);
+            singleMetricTags.Should().Contain(t => t.Key == "message_type" && (string?)t.Value == "payload.item");
+            stoppedActivities.Should().Contain(a => a.Status != ActivityStatusCode.Error);
+
+            // Synchronous InsertAsync failure marks store Activity with Error status
+            stoppedActivities.Clear();
+            var syncThrowRepo = new FakeRepository
+            {
+                OnInsert = _ => throw new InvalidOperationException("sync-store-boom")
+            };
+            var syncThrowOutbox = new DefaultOutbox(syncThrowRepo, serializer, resolver, runtimeOpts, metrics, clock);
+            Func<Task> syncStoreAct = async () => await syncThrowOutbox.StoreAsync(new PayloadItem("sync-fail"), tx, default, null);
+            await syncStoreAct.Should().ThrowAsync<InvalidOperationException>().WithMessage("sync-store-boom");
+            stoppedActivities.Should().ContainSingle(a => a.Status == ActivityStatusCode.Error && a.StatusDescription == "sync-store-boom");
+
+            // Asynchronous InsertAsync failure marks store Activity with Error status and rethrows
+            stoppedActivities.Clear();
+            var asyncThrowRepo = new FakeRepository
+            {
+                OnInsertAsync = async () =>
+                {
+                    await Task.Yield();
+                    throw new InvalidOperationException("async-store-boom");
+                }
+            };
+            var asyncThrowOutbox = new DefaultOutbox(asyncThrowRepo, serializer, resolver, runtimeOpts, metrics, clock);
+            Func<Task> asyncStoreAct = async () => await asyncThrowOutbox.StoreAsync(new PayloadItem("async-fail"), tx, default, null);
+            await asyncStoreAct.Should().ThrowAsync<InvalidOperationException>().WithMessage("async-store-boom");
+            stoppedActivities.Should().ContainSingle(a => a.Status == ActivityStatusCode.Error && a.StatusDescription == "async-store-boom");
+
+            // 9. OutboxChannel failed DispatchResult with null Error sets fallback "Dispatch failed" on Activity
+            stoppedActivities.Clear();
+            var nullErrMarkedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var chSc = new ServiceCollection();
+            chSc.AddSingleton<IOutboxRepository>(new FakeRepository
+            {
+                OnMarkFailed = _ => nullErrMarkedTcs.TrySetResult()
+            });
+            await using var chSp = chSc.BuildServiceProvider();
+            var nullErrPub = new FakePublisher
+            {
+                OnPublishRaw = (_, _, _) => Task.FromResult(new DispatchResult(Success: false, ShouldRetry: false, Error: null, IncrementRetryCount: false))
+            };
+            var ch = new OutboxChannel(
+                NullLogger<OutboxChannel>.Instance,
+                nullErrPub,
+                Options.Create(new OutboxDispatcherOptions { EnableAutoLeaseRenewal = false, MaxRetryCount = 3 }),
+                runtimeOpts,
+                metrics,
+                chSp.GetRequiredService<IServiceScopeFactory>(),
+                new DefaultErrorSanitizer(),
+                clock);
+            using var chCts = new CancellationTokenSource();
+            var chLoop = ch.ProcessMessagesAsync(chCts.Token);
+            var nullErrMsg = new OutboxMessage(
+                Guid.NewGuid(), "null.err.evt", new byte[] { 1 }, null, null,
+                ReadOnlyMemory<byte>.Empty, clock.GetUtcNow(), null, null, OutboxMessageStatus.InFlight, 0, null);
+            await ch.WriteAsync(nullErrMsg, CancellationToken.None);
+            await nullErrMarkedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            ch.Complete();
+            await chCts.CancelAsync();
+            await chLoop;
+
+            stoppedActivities.Should().Contain(a =>
+                a.Status == ActivityStatusCode.Error &&
+                a.StatusDescription == "IBrokerPublisher returned default(DispatchResult) for null.err.evt.");
+        }
+    }
+
+    private sealed class FixedMessageAggregateException(string msg, params Exception[] inners) : AggregateException(inners)
+    {
+        public override string Message => msg;
     }
 
     private sealed class FakePublisher : IBrokerPublisher
@@ -641,6 +879,7 @@ public sealed partial class OutboxCoreMutationKillTests
     private sealed class FakeRepository : IOutboxRepository
     {
         public Action<OutboxMessage>? OnInsert { get; set; }
+        public Func<Task>? OnInsertAsync { get; set; }
         public Action<ReadOnlyMemory<OutboxMessage>>? OnInsertBatch { get; set; }
         public Action<IReadOnlyList<OutboxMessage>, CancellationToken>? OnRenew { get; set; }
         public Action<CancellationToken>? OnMarkFailed { get; set; }
@@ -650,7 +889,7 @@ public sealed partial class OutboxCoreMutationKillTests
         public ValueTask InsertAsync(OutboxMessage record, IOutboxTransactionContext transaction, CancellationToken cancellationToken = default)
         {
             OnInsert?.Invoke(record);
-            return ValueTask.CompletedTask;
+            return OnInsertAsync is not null ? new ValueTask(OnInsertAsync()) : ValueTask.CompletedTask;
         }
 
         public ValueTask InsertBatchAsync(ReadOnlyMemory<OutboxMessage> records, IOutboxTransactionContext transaction, CancellationToken cancellationToken = default)

@@ -269,5 +269,75 @@ function createMockCore() {
     console.log('✅ Test 8 Passed: Point 4 (Sub-break score) triggers conditional Stryker');
   }
 
-  console.log('\n🎉 ALL 8 TESTS PASSED SUCCESSFULLY!');
+  // Test 9: Newer completed workflow_run on main supersedes older commit_status without src/ drift
+  {
+    const olderDate = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const newerDate = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const mockContext = {
+      repo: { owner: 'ericksonlopezf', repo: 'test-repo' },
+      sha: 'releaseMergeSha'
+    };
+    const mockGithub = {
+      rest: {
+        repos: {
+          listCommits: async () => ({
+            data: [
+              { sha: 'releaseMergeSha', commit: { committer: { date: newerDate } } },
+              { sha: 'olderFailedSha', commit: { committer: { date: olderDate } } }
+            ]
+          }),
+          getCombinedStatusForRef: async ({ ref }) => {
+            if (ref === 'olderFailedSha') {
+              return {
+                data: {
+                  statuses: [{
+                    context: 'mutation-testing/stryker',
+                    state: 'failure',
+                    description: 'Score: 94.76% - FAILED',
+                    updated_at: olderDate
+                  }]
+                }
+              };
+            }
+            return { data: { statuses: [] } };
+          },
+          compareCommits: async ({ base, head }) => {
+            assert.strictEqual(base, 'newerWorkflowSha');
+            assert.strictEqual(head, 'releaseMergeSha');
+            return {
+              data: {
+                files: [
+                  { filename: '.release-please-manifest.json' },
+                  { filename: '.github/workflows/mutation-testing.yml' },
+                  { filename: 'scripts/verify-mutation-gate.js' }
+                ]
+              }
+            };
+          }
+        },
+        actions: {
+          listWorkflowRuns: async () => ({
+            data: {
+              workflow_runs: [{
+                id: 52534425025,
+                head_sha: 'newerWorkflowSha',
+                conclusion: 'success',
+                updated_at: newerDate,
+                html_url: 'https://github.com/ericksonlopezf/test-repo/actions/runs/52534425025'
+              }]
+            }
+          })
+        }
+      }
+    };
+
+    const mockCore = createMockCore();
+    const result = await verifyMutationGate({ github: mockGithub, context: mockContext, core: mockCore });
+    assert.strictEqual(result.evaluatedCommit, 'newerWorkflowSha');
+    assert.strictEqual(result.needsStryker, false, 'Should reuse newer successful workflow_run when zero src/tests drift exists');
+    assert.strictEqual(result.canProceed, true);
+    console.log('✅ Test 9 Passed: Newer workflow_run on main supersedes older failed commit_status with zero code drift');
+  }
+
+  console.log('\n🎉 ALL 9 TESTS PASSED SUCCESSFULLY!');
 })();
