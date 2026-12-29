@@ -19,15 +19,24 @@ public sealed record ExponentialBackoffRetryPolicy(
     /// <inheritdoc/>
     public override TimeSpan? GetNextDelay(int currentAttempt)
     {
-        if (currentAttempt >= MaxAttempts) return null;
+        if (currentAttempt >= MaxAttempts)
+        {
+            return null;
+        }
 
-        var delayMs = InitialDelay.TotalMilliseconds * Math.Pow(Factor, currentAttempt - 1);
+        int clampedAttempt = Math.Min(Math.Max(1, currentAttempt), 30);
+        var delayMs = InitialDelay.TotalMilliseconds * Math.Pow(Factor, clampedAttempt - 1);
+        var maxMs = TimeSpan.FromHours(24).TotalMilliseconds;
+        if (double.IsNaN(delayMs) || double.IsInfinity(delayMs) || delayMs > maxMs)
+        {
+            delayMs = maxMs;
+        }
 
         if (MaxDelay.HasValue)
         {
             delayMs = Math.Min(delayMs, MaxDelay.Value.TotalMilliseconds);
         }
 
-        return TimeSpan.FromMilliseconds(delayMs);
+        return TimeSpan.FromMilliseconds(Math.Max(0, delayMs));
     }
 }

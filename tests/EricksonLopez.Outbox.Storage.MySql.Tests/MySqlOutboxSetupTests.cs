@@ -47,6 +47,5 @@ public class MySqlOutboxSetupTests
 
         provider.GetRequiredService<IOutboxRepository>().Should().BeOfType<MySqlOutboxRepository>();
         provider.GetRequiredService<IDeadLetterRepository>().Should().BeOfType<MySqlDeadLetterRepository>();
-        provider.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<MySqlIdempotencyRepository>();
     }
 }

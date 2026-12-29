@@ -3,55 +3,117 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
-using System.Linq;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Persistence;
-using EricksonLopez.Result;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace EricksonLopez.Outbox.Storage.PostgreSql;
 
 /// <summary>
-/// Provides a PostgreSQL-specific implementation of <see cref="IOutboxRepository"/>.
-/// Exploits PostgreSQL-exclusive optimizations:
-///
-///   - <c>FOR UPDATE SKIP LOCKED</c>: Enables concurrent, lock-free polling.
-///   - Delete-on-Dispatch: Eradicates MVCC bloat by physically deleting dispatched messages.
-///   - UNNEST batch insert: Transactional bulk ingestion inside the caller's transaction.
-///   - Binary COPY: Available via InsertBulkAsync for non-transactional bulk imports only.
-///   - Native JSONB: Injects UTF-8 payloads directly into PostgreSQL without UTF-16 conversions.
+/// Provides a PostgreSQL-specific implementation of <see cref="IOutboxRepository"/> supporting
+/// <c>FOR UPDATE SKIP LOCKED</c>, configurable lease columns (<c>owner_id</c> / <c>locked_by</c> + <c>locked_until</c>),
+/// <c>SECURITY DEFINER</c> multi-tenant Row-Level Security (RLS) worker functions, and transaction-scoped GUC callbacks.
 /// </summary>
 public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
 {
-    private readonly NpgsqlDataSource _dataSource;
+    private readonly Func<CancellationToken, ValueTask<DbConnection>> _openConnectionAsync;
+    private readonly bool _allowAbstractDbTypes;
+    private readonly Func<DbConnection, IReadOnlyList<OutboxMessage>, string, CancellationToken, Task>? _binaryImportHandler;
     private readonly OutboxRuntimeOptions _options;
+    private readonly PostgreSqlStorageOptions _postgreSqlOptions;
 
     private readonly string _insertSql;
     private readonly string _insertBatchSql;
     private readonly string _fetchPendingSql;
+    private readonly string? _claimPendingFunctionSql;
     private readonly string _markDispatchedSql;
+    private readonly string? _completeMessageFunctionQualified;
+    private readonly string? _completeBatchFunctionSql;
     private readonly string _markFailedSql;
+    private readonly string? _failMessageFunctionQualified;
+    private readonly string? _failBatchFunctionSql;
     private readonly string _reclaimSql;
+    private readonly string? _reclaimFunctionSql;
+    private readonly string _renewLeaseSql;
+    private readonly string _releaseInFlightSql;
     private readonly string _pendingCountSql;
+    private readonly string? _pendingCountFunctionSql;
     private readonly string _insertBulkSql;
     private readonly string _purgeDispatchedSql;
     private readonly Guid _instanceId;
+    private readonly string _ownerIdText;
+    private readonly int _leaseSeconds;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlOutboxRepository"/> class.
     /// </summary>
-    /// <param name="dataSource">The PostgreSQL data source.</param>
-    /// <param name="options">The runtime options containing thresholds and configurations.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="dataSource"/> is <see langword="null"/></exception>
+    /// <param name="dataSource">The PostgreSQL data source used to open connections.</param>
+    /// <param name="options">Optional outbox runtime configuration options.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="dataSource"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The configured schema or table name in <paramref name="options"/> contains invalid characters.</exception>
     [CLSCompliant(false)]
-
     public PostgreSqlOutboxRepository(NpgsqlDataSource dataSource, IOptions<OutboxRuntimeOptions>? options = null)
+        : this(dataSource, options, null)
     {
-        _dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PostgreSqlOutboxRepository"/> class with storage options.
+    /// </summary>
+    /// <param name="dataSource">The PostgreSQL data source used to open connections.</param>
+    /// <param name="options">Optional outbox runtime configuration options.</param>
+    /// <param name="postgreSqlOptions">Optional PostgreSQL-specific storage and RLS configuration options.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="dataSource"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">A configured schema, table, column, or stored function identifier contains invalid characters.</exception>
+    [CLSCompliant(false)]
+    public PostgreSqlOutboxRepository(
+        NpgsqlDataSource dataSource,
+        IOptions<OutboxRuntimeOptions>? options,
+        IOptions<PostgreSqlStorageOptions>? postgreSqlOptions)
+        : this(
+            dataSource is null ? throw new ArgumentNullException(nameof(dataSource)) : (ct => OpenDataSourceConnectionAsync(dataSource, ct)),
+            options,
+            postgreSqlOptions,
+            allowAbstractDbTypes: false,
+            binaryImportHandler: null)
+    {
+    }
+
+    internal static PostgreSqlOutboxRepository CreateForTesting(
+        Func<DbConnection> connectionFactory,
+        IOptions<OutboxRuntimeOptions>? options = null,
+        IOptions<PostgreSqlStorageOptions>? postgreSqlOptions = null,
+        Func<DbConnection, IReadOnlyList<OutboxMessage>, string, CancellationToken, Task>? binaryImportHandler = null)
+    {
+        ArgumentNullException.ThrowIfNull(connectionFactory);
+        return new PostgreSqlOutboxRepository(
+            ct => OpenFactoryConnectionAsync(connectionFactory, ct),
+            options,
+            postgreSqlOptions,
+            allowAbstractDbTypes: true,
+            binaryImportHandler: binaryImportHandler);
+    }
+
+    private PostgreSqlOutboxRepository(
+        Func<CancellationToken, ValueTask<DbConnection>> openConnectionAsync,
+        IOptions<OutboxRuntimeOptions>? options,
+        IOptions<PostgreSqlStorageOptions>? postgreSqlOptions,
+        bool allowAbstractDbTypes,
+        Func<DbConnection, IReadOnlyList<OutboxMessage>, string, CancellationToken, Task>? binaryImportHandler)
+    {
+        _openConnectionAsync = openConnectionAsync;
+        _allowAbstractDbTypes = allowAbstractDbTypes;
+        _binaryImportHandler = binaryImportHandler;
         _options = options?.Value ?? new OutboxRuntimeOptions();
+        _postgreSqlOptions = postgreSqlOptions?.Value ?? new PostgreSqlStorageOptions();
 
         var schema = _options.SchemaName;
         var table = _options.TableName;
@@ -61,32 +123,121 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
         if (!SchemaNameRegex().IsMatch(table))
             throw new ArgumentException("Table name contains invalid characters.", nameof(options));
 
+        var tenantCol = _postgreSqlOptions.TenantColumnName;
+        if (_postgreSqlOptions.EnableTenantColumn &&
+            (string.IsNullOrWhiteSpace(tenantCol) || !SchemaNameRegex().IsMatch(tenantCol)))
+        {
+            throw new ArgumentException("Tenant column name contains invalid characters.", nameof(postgreSqlOptions));
+        }
+
+        var lockOwnerCol = _postgreSqlOptions.LockOwnerColumnName;
+        if (string.IsNullOrWhiteSpace(lockOwnerCol) || !SchemaNameRegex().IsMatch(lockOwnerCol))
+        {
+            throw new ArgumentException("Lock owner column name contains invalid characters.", nameof(postgreSqlOptions));
+        }
+
+        var leaseExpCol = _postgreSqlOptions.LeaseExpirationColumnName;
+        if (!string.IsNullOrWhiteSpace(leaseExpCol) && !SchemaNameRegex().IsMatch(leaseExpCol))
+        {
+            throw new ArgumentException("Lease expiration column name contains invalid characters.", nameof(postgreSqlOptions));
+        }
+
+        var fallbackTenantFn = _postgreSqlOptions.TenantInsertFallbackSqlFunction;
+        if (!string.IsNullOrWhiteSpace(fallbackTenantFn) && !SafeZeroArgFunctionCallRegex().IsMatch(fallbackTenantFn))
+        {
+            throw new ArgumentException("Tenant insert fallback SQL function contains invalid characters.", nameof(postgreSqlOptions));
+        }
+
+        var fallbackCompanyFn = _postgreSqlOptions.CompanyInsertFallbackSqlFunction;
+        if (!string.IsNullOrWhiteSpace(fallbackCompanyFn) && !SafeZeroArgFunctionCallRegex().IsMatch(fallbackCompanyFn))
+        {
+            throw new ArgumentException("Company insert fallback SQL function contains invalid characters.", nameof(postgreSqlOptions));
+        }
+
         var fullTableName = $@"""{schema}"".""{table}""";
-        _instanceId = Guid.Parse(_options.InstanceId);
+        _instanceId = Guid.TryParse(_options.InstanceId, out var parsedInstanceGuid) ? parsedInstanceGuid : Guid.CreateVersion7();
+        _ownerIdText = string.IsNullOrWhiteSpace(_options.InstanceId) ? _instanceId.ToString("D") : _options.InstanceId;
+        _leaseSeconds = Math.Max(1, (int)_postgreSqlOptions.LeaseDuration.TotalSeconds);
+
+        var insertTenantColumn = _postgreSqlOptions.EnableTenantColumn ? $@", ""{tenantCol}""" : string.Empty;
+        string insertTenantValue = string.Empty;
+        string insertBatchTenantSelect = string.Empty;
+        string insertBatchTenantUnnestArg = string.Empty;
+        string insertBatchTenantUnnestAlias = string.Empty;
+
+        if (_postgreSqlOptions.EnableTenantColumn)
+        {
+            insertBatchTenantUnnestAlias = ", tenant_id";
+            if (_postgreSqlOptions.TenantColumnIsUuid && !string.IsNullOrWhiteSpace(fallbackTenantFn))
+            {
+                insertTenantValue = $", COALESCE(@TenantId, {fallbackTenantFn})";
+                insertBatchTenantUnnestArg = ",\n                @TenantIds::uuid[]";
+                insertBatchTenantSelect = $",\n                COALESCE(u.tenant_id, {fallbackTenantFn})";
+            }
+            else if (_postgreSqlOptions.TenantColumnIsUuid)
+            {
+                insertTenantValue = ", @TenantId";
+                insertBatchTenantUnnestArg = ",\n                @TenantIds::uuid[]";
+                insertBatchTenantSelect = ",\n                u.tenant_id";
+            }
+            else
+            {
+                insertTenantValue = ", @TenantId";
+                insertBatchTenantUnnestArg = ",\n                @TenantIds::varchar[]";
+                insertBatchTenantSelect = ",\n                u.tenant_id";
+            }
+        }
 
         _insertSql = $@"
             INSERT INTO {fullTableName}
-                (id, type, payload, correlation_id, causation_id, headers_json, deliver_at, state, created_at, updated_at, retry_count)
+                (id, type, payload, correlation_id, causation_id, headers_json, deliver_at, state, created_at, updated_at, retry_count{insertTenantColumn})
             VALUES
-                (@Id, @MessageType, @Payload, @CorrelationId, @CausationId, @HeadersJson, @DeliverAt, 0, @CreatedAt, @CreatedAt, 0)
+                (@Id, @MessageType, @Payload, @CorrelationId, @CausationId, @HeadersJson, @DeliverAt, 0, @CreatedAt, @CreatedAt, 0{insertTenantValue})
             ON CONFLICT DO NOTHING;";
+
+        var payloadArrayCast = _postgreSqlOptions.UseBinaryPayload ? "@Payloads::bytea[]" : "@Payloads::jsonb[]";
 
         _insertBatchSql = $@"
             INSERT INTO {fullTableName}
-                (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count)
+                (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count{insertTenantColumn})
             SELECT
-                unnest(@Ids::uuid[]),
-                unnest(@Types::varchar[]),
-                unnest(@Payloads::jsonb[]),
-                unnest(@CorrelationIds::varchar[]),
-                unnest(@CausationIds::varchar[]),
-                unnest(@Headers::jsonb[]),
+                u.id,
+                u.type,
+                u.payload,
+                u.correlation_id,
+                u.causation_id,
+                u.headers_json,
                 0,
-                unnest(@CreatedAts::timestamptz[]),
-                unnest(@CreatedAts::timestamptz[]),
-                unnest(@DeliverAts::timestamptz[]),
-                0
+                u.created_at,
+                u.created_at,
+                u.deliver_at,
+                0{insertBatchTenantSelect}
+            FROM unnest(
+                @Ids::uuid[],
+                @Types::varchar[],
+                {payloadArrayCast},
+                @CorrelationIds::varchar[],
+                @CausationIds::varchar[],
+                @Headers::jsonb[],
+                @CreatedAts::timestamptz[],
+                @DeliverAts::timestamptz[]{insertBatchTenantUnnestArg}
+            ) AS u(id, type, payload, correlation_id, causation_id, headers_json, created_at, deliver_at{insertBatchTenantUnnestAlias})
             ON CONFLICT DO NOTHING;";
+
+        var returningTenantColumn = _postgreSqlOptions.EnableTenantColumn ? $@", m.""{tenantCol}""" : string.Empty;
+        var lockClause = _postgreSqlOptions.UseSkipLocked ? "FOR UPDATE SKIP LOCKED" : "FOR UPDATE";
+        var leaseWhereFilter = !string.IsNullOrWhiteSpace(leaseExpCol)
+            ? $@" AND (""{leaseExpCol}"" IS NULL OR ""{leaseExpCol}"" <= NOW())"
+            : string.Empty;
+        var leaseSetClause = !string.IsNullOrWhiteSpace(leaseExpCol)
+            ? $@", ""{leaseExpCol}"" = NOW() + make_interval(secs => @LeaseSeconds)"
+            : string.Empty;
+        var renewLeaseSetClause = !string.IsNullOrWhiteSpace(leaseExpCol)
+            ? $@", ""{leaseExpCol}"" = NOW() + make_interval(secs => @LeaseExtensionSeconds)"
+            : string.Empty;
+        var leaseResetClause = !string.IsNullOrWhiteSpace(leaseExpCol)
+            ? $@", ""{leaseExpCol}"" = NULL"
+            : string.Empty;
 
         _fetchPendingSql = $@"
             WITH batch AS (
@@ -94,32 +245,56 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
                 FROM   {fullTableName}
                 WHERE  (state = 0 OR state = 3)
                   AND  (deliver_at IS NULL OR deliver_at <= NOW())
-                  AND  created_at >= NOW() - make_interval(days => @MaxAgeDays)
+                  AND  created_at >= NOW() - make_interval(secs => @MaxAgeSeconds){leaseWhereFilter}
                 ORDER  BY created_at ASC, id ASC
                 LIMIT  @BatchSize
-                FOR    UPDATE SKIP LOCKED
+                {lockClause}
+            ),
+            claimed AS (
+                UPDATE {fullTableName} m
+                SET    state = 1,
+                       updated_at = NOW(),
+                       fencing_token = m.fencing_token + 1,
+                       ""{lockOwnerCol}"" = @OwnerId{leaseSetClause}
+                FROM   batch
+                WHERE  m.id = batch.id AND m.created_at = batch.created_at
+                RETURNING m.id, m.type, m.payload, m.correlation_id,
+                          m.causation_id, m.headers_json, m.created_at, m.processed_at,
+                          m.deliver_at, m.state, m.error, m.retry_count, m.fencing_token{returningTenantColumn}
             )
-            UPDATE {fullTableName} m
-            SET    state = 1, updated_at = NOW(), owner_id = @OwnerId
-            FROM   batch
-            WHERE  m.id = batch.id AND m.created_at = batch.created_at
-            RETURNING m.id, m.type, m.payload, m.correlation_id,
-                      m.causation_id, m.headers_json, m.created_at, m.processed_at,
-                      m.deliver_at, m.state, m.error, m.retry_count;";
+            SELECT * FROM claimed
+            ORDER BY created_at ASC, id ASC;";
 
-        // P2-6 AUDIT FIX: Support both DELETE (default, MVCC-optimal) and soft-delete (state=2)
-        // for post-mortem debugging and compliance audit trails.
-        // SQL is selected once at construction time â€” zero runtime branch cost.
+        _claimPendingFunctionSql = !string.IsNullOrWhiteSpace(_postgreSqlOptions.ClaimPendingFunctionName)
+            ? $"SELECT * FROM {FormatQualifiedFunction(_postgreSqlOptions.ClaimPendingFunctionName!, nameof(postgreSqlOptions))}(@OwnerId, @BatchSize, @LeaseSeconds);"
+            : null;
+
         _markDispatchedSql = _options.DeleteOnDispatch
             ? $@"
             DELETE FROM {fullTableName} m
-            USING unnest(@Ids, @CreatedAts) AS t(id, created_at)
-            WHERE m.id = t.id AND m.created_at = t.created_at AND m.owner_id = @OwnerId;"
+            USING unnest(@Ids, @CreatedAts, @FencingTokens) AS t(id, created_at, fencing_token)
+            WHERE m.id = t.id
+              AND m.created_at = t.created_at
+              AND m.state = 1
+              AND (m.""{lockOwnerCol}"" = @OwnerId OR m.""{lockOwnerCol}"" IS NULL)
+              AND (t.fencing_token = 0 OR m.fencing_token = t.fencing_token);"
             : $@"
             UPDATE {fullTableName} m
-            SET    state = 2, processed_at = NOW(), updated_at = NOW(), owner_id = NULL
-            FROM   unnest(@Ids, @CreatedAts) AS t(id, created_at)
-            WHERE  m.id = t.id AND m.created_at = t.created_at AND m.owner_id = @OwnerId;";
+            SET    state = 2, processed_at = NOW(), updated_at = NOW(), ""{lockOwnerCol}"" = NULL{leaseResetClause}
+            FROM   unnest(@Ids, @CreatedAts, @FencingTokens) AS t(id, created_at, fencing_token)
+            WHERE  m.id = t.id
+              AND  m.created_at = t.created_at
+              AND  m.state = 1
+              AND  (m.""{lockOwnerCol}"" = @OwnerId OR m.""{lockOwnerCol}"" IS NULL)
+              AND  (t.fencing_token = 0 OR m.fencing_token = t.fencing_token);";
+
+        _completeMessageFunctionQualified = !string.IsNullOrWhiteSpace(_postgreSqlOptions.CompleteMessageFunctionName)
+            ? FormatQualifiedFunction(_postgreSqlOptions.CompleteMessageFunctionName!, nameof(postgreSqlOptions))
+            : null;
+
+        _completeBatchFunctionSql = !string.IsNullOrWhiteSpace(_postgreSqlOptions.CompleteMessagesBatchFunctionName)
+            ? $"SELECT {FormatQualifiedFunction(_postgreSqlOptions.CompleteMessagesBatchFunctionName!, nameof(postgreSqlOptions))}(@OwnerId, @Ids, @CreatedAts, @DeleteOnDispatch);"
+            : null;
 
         _markFailedSql = $@"
             UPDATE {fullTableName} m
@@ -128,38 +303,83 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
                    deliver_at = CASE WHEN @State = 3 THEN NOW() + LEAST((2^LEAST(retry_count, 11)::bigint * 10), @MaxBackoffSeconds::bigint) * INTERVAL '1 second' ELSE deliver_at END,
                    error  = @Error,
                    retry_count = retry_count + 1,
-                   owner_id = NULL
-            FROM   unnest(@Ids, @CreatedAts) AS t(id, created_at)
-            WHERE  m.id = t.id AND m.created_at = t.created_at AND m.state = 1 AND m.owner_id = @OwnerId;";
+                   ""{lockOwnerCol}"" = NULL{leaseResetClause}
+            FROM   unnest(@Ids, @CreatedAts, @FencingTokens) AS t(id, created_at, fencing_token)
+            WHERE  m.id = t.id
+              AND  m.created_at = t.created_at
+              AND  m.state = 1
+              AND  (m.""{lockOwnerCol}"" = @OwnerId OR m.""{lockOwnerCol}"" IS NULL)
+              AND  (t.fencing_token = 0 OR m.fencing_token = t.fencing_token);";
 
-        // ISSUE-SQL3 FIX: LIMIT is now a parameter (@ReclaimLimit) instead of a hardcoded 1000.
-        // Configurable via OutboxRuntimeOptions.ReclaimBatchLimit (default 1000).
-        // In high-load environments with cascading crash scenarios, raise this to 5000+
-        // to drain state=1 backlogs faster on restart.
+        _renewLeaseSql = $@"
+            UPDATE {fullTableName} m
+            SET    updated_at = NOW(){renewLeaseSetClause}
+            FROM   unnest(@Ids, @CreatedAts, @FencingTokens) AS t(id, created_at, fencing_token)
+            WHERE  m.id = t.id
+              AND  m.created_at = t.created_at
+              AND  m.state = 1
+              AND  (m.""{lockOwnerCol}"" = @OwnerId OR m.""{lockOwnerCol}"" IS NULL)
+              AND  (t.fencing_token = 0 OR m.fencing_token = t.fencing_token);";
+
+        _releaseInFlightSql = $@"
+            UPDATE {fullTableName} m
+            SET    state = 0,
+                   updated_at = NOW(),
+                   deliver_at = COALESCE(@DeliverAt, m.deliver_at),
+                   ""{lockOwnerCol}"" = NULL{leaseResetClause}
+            FROM   unnest(@Ids, @CreatedAts, @FencingTokens) AS t(id, created_at, fencing_token)
+            WHERE  m.id = t.id
+              AND  m.created_at = t.created_at
+              AND  m.state = 1
+              AND  (m.""{lockOwnerCol}"" = @OwnerId OR m.""{lockOwnerCol}"" IS NULL)
+              AND  (t.fencing_token = 0 OR m.fencing_token = t.fencing_token);";
+
+        _failMessageFunctionQualified = !string.IsNullOrWhiteSpace(_postgreSqlOptions.FailMessageFunctionName)
+            ? FormatQualifiedFunction(_postgreSqlOptions.FailMessageFunctionName!, nameof(postgreSqlOptions))
+            : null;
+
+        _failBatchFunctionSql = !string.IsNullOrWhiteSpace(_postgreSqlOptions.FailMessagesBatchFunctionName)
+            ? $"SELECT {FormatQualifiedFunction(_postgreSqlOptions.FailMessagesBatchFunctionName!, nameof(postgreSqlOptions))}(@OwnerId, @Ids, @CreatedAts, @State, @Error, @MaxBackoffSeconds);"
+            : null;
+
+        var staleCondition = !string.IsNullOrWhiteSpace(leaseExpCol)
+            ? $@"((""{leaseExpCol}"" IS NOT NULL AND ""{leaseExpCol}"" <= NOW()) OR updated_at < NOW() - make_interval(secs => @StaleSeconds))"
+            : "updated_at < NOW() - make_interval(secs => @StaleSeconds)";
+
         _reclaimSql = $@"
             WITH stale AS (
                 SELECT id, created_at
                 FROM   {fullTableName}
                 WHERE  state = 1
-                  AND  updated_at < NOW() - make_interval(secs => @StaleSeconds)
-                  AND  created_at >= NOW() - make_interval(days => @MaxAgeDays)
+                  AND  {staleCondition}
                 LIMIT  @ReclaimLimit
                 FOR    UPDATE SKIP LOCKED
             ),
             reclaimed AS (
                 UPDATE {fullTableName} m
-                SET    state = 0, updated_at = NOW(), owner_id = NULL
+                SET    state = CASE
+                           WHEN m.retry_count + 1 >= @MaxRetryCount THEN 4
+                           ELSE 0
+                       END,
+                       updated_at = NOW(),
+                       ""{lockOwnerCol}"" = NULL{leaseResetClause},
+                       retry_count = m.retry_count + 1,
+                       error = CASE
+                           WHEN m.retry_count + 1 >= @MaxRetryCount THEN 'Dead-lettered: Maximum retry limit exceeded during lease reclamation (poison message).'
+                           ELSE m.error
+                       END
                 FROM   stale
                 WHERE  m.id = stale.id AND m.created_at = stale.created_at
-                RETURNING m.id
+                RETURNING m.id, m.state
             )
             SELECT COUNT(*) FROM reclaimed;";
 
-        _pendingCountSql = $@"
-            -- Note: pg_stat_user_tables.n_live_tup estimates ALL rows in the table.
-            -- Since this outbox uses Delete-on-Dispatch, the table only contains pending, 
-            -- in-flight, failed, and dead-letter messages. Thus, n_live_tup is a reasonable 
-            -- O(1) upper-bound estimate for pending count when the table is large.
+        _reclaimFunctionSql = !string.IsNullOrWhiteSpace(_postgreSqlOptions.ReclaimStaleFunctionName)
+            ? $"SELECT {FormatQualifiedFunction(_postgreSqlOptions.ReclaimStaleFunctionName!, nameof(postgreSqlOptions))}(@StaleSeconds, @MaxAgeDays, @ReclaimLimit, @MaxRetryCount);"
+            : null;
+
+        _pendingCountSql = _options.DeleteOnDispatch
+            ? $@"
             WITH estimate AS (
                 SELECT COALESCE(SUM(n_live_tup), 0) AS cnt
                 FROM pg_stat_user_tables
@@ -169,9 +389,14 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
             SELECT CASE
                 WHEN (SELECT cnt FROM estimate) >= @Threshold THEN (SELECT cnt FROM estimate)
                 ELSE (SELECT COUNT(*) FROM {fullTableName} WHERE state IN (0, 3))
-            END;";
+            END;"
+            : $"SELECT COUNT(*) FROM {fullTableName} WHERE state IN (0, 3);";
 
-        _insertBulkSql = $"COPY {fullTableName} (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count) FROM STDIN (FORMAT BINARY)";
+        _pendingCountFunctionSql = !string.IsNullOrWhiteSpace(_postgreSqlOptions.GetPendingCountFunctionName)
+            ? $"SELECT {FormatQualifiedFunction(_postgreSqlOptions.GetPendingCountFunctionName!, nameof(postgreSqlOptions))}();"
+            : null;
+
+        _insertBulkSql = $"COPY {fullTableName} (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count{insertTenantColumn}) FROM STDIN (FORMAT BINARY)";
 
         _purgeDispatchedSql = $@"
             WITH to_purge AS (
@@ -187,57 +412,88 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
             WHERE m.id = to_purge.id AND m.created_at = to_purge.created_at;";
     }
 
-    /// <inheritdoc/>
+    private static string FormatQualifiedFunction(string qualifiedName, string paramName)
+    {
+        var trimmed = qualifiedName.Trim();
+        var dotIdx = trimmed.IndexOf('.', StringComparison.Ordinal);
+        if (dotIdx <= 0)
+        {
+            if (!SchemaNameRegex().IsMatch(trimmed))
+            {
+                throw new ArgumentException($"Stored function name '{qualifiedName}' contains invalid characters.", paramName);
+            }
 
+            return $@"""{trimmed}""";
+        }
+
+        var fnSchema = trimmed[..dotIdx];
+        var fnName = trimmed[(dotIdx + 1)..];
+        if (!SchemaNameRegex().IsMatch(fnSchema) || !SchemaNameRegex().IsMatch(fnName))
+        {
+            throw new ArgumentException($"Schema-qualified stored function name '{qualifiedName}' contains invalid characters.", paramName);
+        }
+
+        return $@"""{fnSchema}"".""{fnName}""";
+    }
+
+    private NpgsqlParameter CreateOwnerParameter(string name = "OwnerId") =>
+        _postgreSqlOptions.LockOwnerColumnIsText
+            ? new NpgsqlParameter(name, NpgsqlDbType.Varchar) { Value = _ownerIdText }
+            : new NpgsqlParameter(name, NpgsqlDbType.Uuid) { Value = _instanceId };
+
+    private NpgsqlParameter CreatePositionalOwnerParameter() =>
+        _postgreSqlOptions.LockOwnerColumnIsText
+            ? new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Varchar, Value = _ownerIdText }
+            : new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = _instanceId };
+
+    /// <inheritdoc/>
     public async ValueTask InsertAsync(
         OutboxMessage record,
         IOutboxTransactionContext transaction,
         CancellationToken cancellationToken = default)
     {
-
-        var conn = transaction.Connection as NpgsqlConnection
-            ?? throw new InvalidOperationException("Transaction must be associated with an NpgsqlConnection.");
-
-        var npgsqlTx = transaction.Transaction as NpgsqlTransaction;
-        await using var cmd = new NpgsqlCommand(_insertSql, conn, npgsqlTx);
-
+        ArgumentNullException.ThrowIfNull(record);
+        var (conn, npgsqlTx) = ValidateTransaction(transaction);
+        await using var cmd = CreateCommand(_insertSql, conn, npgsqlTx);
 
         var payloadArray = record.Payload.ToByteArray();
-        var headersArray = record.Headers.ToByteArray();
+        var headersArray = record.Headers.IsEmpty ? "{}"u8.ToArray() : record.Headers.ToByteArray();
+        var payloadDbType = _postgreSqlOptions.UseBinaryPayload ? NpgsqlDbType.Bytea : NpgsqlDbType.Jsonb;
 
-        cmd.Parameters.Add(new NpgsqlParameter("Id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = record.Id });
-        cmd.Parameters.Add(new NpgsqlParameter("MessageType", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = record.MessageType });
+        cmd.Parameters.Add(new NpgsqlParameter("Id", NpgsqlDbType.Uuid) { Value = record.Id });
+        cmd.Parameters.Add(new NpgsqlParameter("MessageType", NpgsqlDbType.Varchar) { Value = record.MessageType });
+        cmd.Parameters.Add(new NpgsqlParameter("Payload", payloadDbType) { Value = payloadArray });
+        cmd.Parameters.Add(new NpgsqlParameter("CorrelationId", NpgsqlDbType.Varchar) { Value = record.CorrelationId ?? (object)DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("CausationId", NpgsqlDbType.Varchar) { Value = record.CausationId ?? (object)DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("HeadersJson", NpgsqlDbType.Jsonb) { Value = headersArray });
+        cmd.Parameters.Add(new NpgsqlParameter("CreatedAt", NpgsqlDbType.TimestampTz) { Value = record.CreatedAt });
+        cmd.Parameters.Add(new NpgsqlParameter("DeliverAt", NpgsqlDbType.TimestampTz) { Value = record.DeliverAt.HasValue ? (object)record.DeliverAt.Value : DBNull.Value });
 
-        // Pass payload as raw bytes mapped to jsonb
-        cmd.Parameters.Add(new NpgsqlParameter("Payload", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = payloadArray });
-
-
-        cmd.Parameters.Add(new NpgsqlParameter("CorrelationId", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = record.CorrelationId ?? (object)DBNull.Value });
-
-        cmd.Parameters.Add(new NpgsqlParameter("CausationId", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = record.CausationId ?? (object)DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter("HeadersJson", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = headersArray });
-        cmd.Parameters.Add(new NpgsqlParameter("CreatedAt", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = record.CreatedAt });
-
-        cmd.Parameters.Add(new NpgsqlParameter("DeliverAt", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = record.DeliverAt.HasValue ? (object)record.DeliverAt.Value : DBNull.Value });
+        if (_postgreSqlOptions.EnableTenantColumn)
+        {
+            var rawTenantOrCompany = ResolveTenantColumnValue(record);
+            if (_postgreSqlOptions.TenantColumnIsUuid)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Uuid)
+                {
+                    Value = !string.IsNullOrWhiteSpace(rawTenantOrCompany) && Guid.TryParse(rawTenantOrCompany, out var tenantUuid)
+                        ? tenantUuid
+                        : DBNull.Value
+                });
+            }
+            else
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("TenantId", NpgsqlDbType.Varchar)
+                {
+                    Value = rawTenantOrCompany ?? (object)DBNull.Value
+                });
+            }
+        }
 
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>Transactional guarantee</b>: Uses a single <c>INSERT ... SELECT unnest()</c>
-    /// statement executed within the caller's <paramref name="transaction"/>. Unlike BINARY COPY,
-    /// this participates fully in the caller's database transaction Ã¢â‚¬â€ a rollback on the business
-    /// operation will also roll back these inserts.
-    /// </para>
-    /// <para>
-    /// For non-transactional bulk import (e.g., data migration or seeding), use
-    /// <see cref="InsertBulkAsync"/> which uses COPY BINARY but explicitly documents
-    /// that it does NOT participate in external transactions.
-    /// </para>
-    /// </remarks>
-
     public async ValueTask InsertBatchAsync(
         ReadOnlyMemory<OutboxMessage> records,
         IOutboxTransactionContext transaction,
@@ -245,17 +501,12 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
     {
         if (records.IsEmpty) return;
 
-
-        var conn = transaction.Connection as NpgsqlConnection
-            ?? throw new InvalidOperationException("Transaction must be associated with an NpgsqlConnection.");
-
-        var npgsqlTx = transaction.Transaction as NpgsqlTransaction;
-        await using var cmd = new NpgsqlCommand(_insertBatchSql, conn, npgsqlTx);
+        var (conn, npgsqlTx) = ValidateTransaction(transaction);
+        await using var cmd = CreateCommand(_insertBatchSql, conn, npgsqlTx);
 
         var span = records.Span;
         int count = records.Length;
 
-        // Pre-allocate arrays for UNNEST parameters Ã¢â‚¬â€ one allocation per batch, not per message.
         var ids = new Guid[count];
         var types = new string[count];
         var payloads = new byte[count][];
@@ -264,7 +515,8 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
         var headers = new byte[count][];
         var createdAts = new DateTimeOffset[count];
         var deliverAts = new DateTimeOffset?[count];
-
+        var tenantStrings = _postgreSqlOptions.EnableTenantColumn && !_postgreSqlOptions.TenantColumnIsUuid ? new string?[count] : null;
+        var tenantUuids = _postgreSqlOptions.EnableTenantColumn && _postgreSqlOptions.TenantColumnIsUuid ? new Guid?[count] : null;
 
         for (int i = 0; i < count; i++)
         {
@@ -274,109 +526,175 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
             payloads[i] = record.Payload.ToByteArray();
             correlationIds[i] = record.CorrelationId;
             causationIds[i] = record.CausationId;
-            headers[i] = record.Headers.ToByteArray();
+            headers[i] = record.Headers.IsEmpty ? "{}"u8.ToArray() : record.Headers.ToByteArray();
             createdAts[i] = record.CreatedAt;
             deliverAts[i] = record.DeliverAt;
+
+            var rawTenantOrCompany = ResolveTenantColumnValue(record);
+            if (tenantStrings is not null)
+            {
+                tenantStrings[i] = rawTenantOrCompany;
+            }
+            else if (tenantUuids is not null && !string.IsNullOrWhiteSpace(rawTenantOrCompany) && Guid.TryParse(rawTenantOrCompany, out var parsedUuid))
+            {
+                tenantUuids[i] = parsedUuid;
+            }
         }
 
-        // P2-E FIX: Assert all UNNEST arrays have equal length.
-        // A mismatch produces a cryptic "unnest() requires arrays of the same length" from PostgreSQL.
-        // This assertion surfaces the bug immediately in Debug builds with a clear diagnostic.
-        // Stryker disable all 
-        System.Diagnostics.Debug.Assert(
-            ids.Length == types.Length &&
-            ids.Length == payloads.Length &&
-            ids.Length == correlationIds.Length &&
-            ids.Length == causationIds.Length &&
-            ids.Length == headers.Length &&
-            ids.Length == createdAts.Length &&
-            ids.Length == deliverAts.Length,
-            $"InsertBatchAsync: all UNNEST parameter arrays must have equal length ({count}). " +
-            "A length mismatch means a bug in the array-building loop above.");
-        // Stryker restore all
+        var payloadArrayDbType = _postgreSqlOptions.UseBinaryPayload
+            ? (NpgsqlDbType.Array | NpgsqlDbType.Bytea)
+            : (NpgsqlDbType.Array | NpgsqlDbType.Jsonb);
 
-        cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = ids });
-        cmd.Parameters.Add(new NpgsqlParameter("Types", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Varchar) { Value = types });
-        cmd.Parameters.Add(new NpgsqlParameter("Payloads", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = payloads });
+        cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = ids });
+        cmd.Parameters.Add(new NpgsqlParameter("Types", NpgsqlDbType.Array | NpgsqlDbType.Varchar) { Value = types });
+        cmd.Parameters.Add(new NpgsqlParameter("Payloads", payloadArrayDbType) { Value = payloads });
+        cmd.Parameters.Add(new NpgsqlParameter("CorrelationIds", NpgsqlDbType.Array | NpgsqlDbType.Varchar) { Value = correlationIds });
+        cmd.Parameters.Add(new NpgsqlParameter("CausationIds", NpgsqlDbType.Array | NpgsqlDbType.Varchar) { Value = causationIds });
+        cmd.Parameters.Add(new NpgsqlParameter("Headers", NpgsqlDbType.Array | NpgsqlDbType.Jsonb) { Value = headers });
+        cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAts });
+        cmd.Parameters.Add(new NpgsqlParameter("DeliverAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = deliverAts });
 
-        cmd.Parameters.Add(new NpgsqlParameter("CorrelationIds", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Varchar) { Value = correlationIds });
-
-        cmd.Parameters.Add(new NpgsqlParameter("CausationIds", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Varchar) { Value = causationIds });
-        cmd.Parameters.Add(new NpgsqlParameter("Headers", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = headers });
-        cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = createdAts });
-
-        cmd.Parameters.Add(new NpgsqlParameter("DeliverAts", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = deliverAts });
+        if (tenantStrings is not null)
+        {
+            cmd.Parameters.Add(new NpgsqlParameter("TenantIds", NpgsqlDbType.Array | NpgsqlDbType.Varchar) { Value = tenantStrings });
+        }
+        else if (tenantUuids is not null)
+        {
+            cmd.Parameters.Add(new NpgsqlParameter("TenantIds", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = tenantUuids });
+        }
 
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Bulk-imports messages using PostgreSQL BINARY COPY for maximum throughput.
+    /// Bulk-imports messages using PostgreSQL <c>COPY FROM STDIN (FORMAT BINARY)</c> outside an explicit caller transaction.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>WARNING Ã¢â‚¬â€ NOT TRANSACTIONAL</b>: BINARY COPY does not participate in external
-    /// database transactions. Intended exclusively for non-transactional
-    /// bulk imports such as data migration, seeding, or administrative imports where
-    /// the caller explicitly accepts the absence of transactional rollback.
-    /// </para>
-    /// <para>
-    /// For normal Outbox usage (inside a business transaction), use
-    /// <see cref="InsertBatchAsync"/> which is fully transactional.
-    /// </para>
-    /// </remarks>
+    /// <param name="records">The outbox messages to import.</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests during the asynchronous operation.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous bulk import operation.</returns>
     public async Task InsertBulkAsync(
         IReadOnlyList<OutboxMessage> records,
         CancellationToken cancellationToken = default)
     {
         if (records.Count == 0) return;
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await WriteBinaryImportAsync(conn, records, cancellationToken).ConfigureAwait(false);
+    }
 
-        // P2-F FIX: This method opens its OWN fresh connection from _dataSource, which guarantees
-        // there is no ambient transaction. BINARY COPY is not transactional â€” it cannot be rolled
-        // back. Do NOT refactor this to reuse a caller-supplied connection, as that would silently
-        // break the non-transactional guarantee. For transactional bulk import, use InsertBatchAsync.
-        await using var writer = await conn.BeginBinaryImportAsync(
-            _insertBulkSql,
+    /// <summary>
+    /// Inserts a batch of outbox messages using PostgreSQL <c>COPY FROM STDIN (FORMAT BINARY)</c> enlisted in the specified transaction.
+    /// </summary>
+    /// <param name="records">The outbox messages to import.</param>
+    /// <param name="transaction">The active PostgreSQL transaction context in which the import executes.</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests during the asynchronous operation.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous bulk import operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> does not wrap a valid active PostgreSQL connection and transaction.</exception>
+    public async Task InsertBulkAsync(
+        IReadOnlyList<OutboxMessage> records,
+        IOutboxTransactionContext transaction,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (records.Count == 0) return;
+
+        var (conn, _) = ValidateTransaction(transaction);
+        await WriteBinaryImportAsync(conn, records, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task WriteBinaryImportAsync(
+        DbConnection conn,
+        IReadOnlyList<OutboxMessage> records,
+        CancellationToken cancellationToken)
+    {
+        if (_binaryImportHandler is not null)
+        {
+            await _binaryImportHandler(conn, records, _insertBulkSql, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (conn is not NpgsqlConnection npgsqlConn)
+        {
+            throw new InvalidOperationException("Binary COPY import requires an NpgsqlConnection.");
+        }
+
+        var payloadDbType = _postgreSqlOptions.UseBinaryPayload ? NpgsqlDbType.Bytea : NpgsqlDbType.Jsonb;
+        await using var writer = await npgsqlConn.BeginBinaryImportAsync(_insertBulkSql, cancellationToken).ConfigureAwait(false);
+
+        await WriteBinaryImportRowsAsync(
+            records,
+            _postgreSqlOptions,
+            payloadDbType,
+            ResolveTenantColumnValue,
+            writer.StartRowAsync,
+            (val, dbType, ct) => writer.WriteAsync(val, dbType, ct),
+            writer.WriteNullAsync,
             cancellationToken).ConfigureAwait(false);
 
+        await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task WriteBinaryImportRowsAsync(
+        IReadOnlyList<OutboxMessage> records,
+        PostgreSqlStorageOptions postgreSqlOptions,
+        NpgsqlDbType payloadDbType,
+        Func<OutboxMessage, string?> resolveTenantColumnValue,
+        Func<CancellationToken, Task> startRowAsync,
+        Func<object, NpgsqlDbType, CancellationToken, Task> writeTypedAsync,
+        Func<CancellationToken, Task> writeNullAsync,
+        CancellationToken cancellationToken)
+    {
         for (int i = 0; i < records.Count; i++)
         {
             var record = records[i];
-
-            await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
-            await writer.WriteAsync(record.Id, NpgsqlTypes.NpgsqlDbType.Uuid, cancellationToken).ConfigureAwait(false);
-            await writer.WriteAsync(record.MessageType, NpgsqlTypes.NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
-            var payloadBytes = record.Payload.ToByteArray();
-            await writer.WriteAsync(payloadBytes, NpgsqlTypes.NpgsqlDbType.Jsonb, cancellationToken).ConfigureAwait(false);
+            await startRowAsync(cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(record.Id, NpgsqlDbType.Uuid, cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(record.MessageType, NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(record.Payload.ToByteArray(), payloadDbType, cancellationToken).ConfigureAwait(false);
 
             if (record.CorrelationId != null)
-                await writer.WriteAsync(record.CorrelationId, NpgsqlTypes.NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
+                await writeTypedAsync(record.CorrelationId, NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
             else
-                await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                await writeNullAsync(cancellationToken).ConfigureAwait(false);
 
             if (record.CausationId != null)
-                await writer.WriteAsync(record.CausationId, NpgsqlTypes.NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
+                await writeTypedAsync(record.CausationId, NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
             else
-                await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                await writeNullAsync(cancellationToken).ConfigureAwait(false);
 
-            var headersBytes = record.Headers.ToByteArray();
-
-            await writer.WriteAsync(headersBytes, NpgsqlTypes.NpgsqlDbType.Jsonb, cancellationToken).ConfigureAwait(false);
-            await writer.WriteAsync(0, NpgsqlTypes.NpgsqlDbType.Integer, cancellationToken).ConfigureAwait(false);
-            await writer.WriteAsync(record.CreatedAt, NpgsqlTypes.NpgsqlDbType.TimestampTz, cancellationToken).ConfigureAwait(false);
-            await writer.WriteAsync(record.CreatedAt, NpgsqlTypes.NpgsqlDbType.TimestampTz, cancellationToken).ConfigureAwait(false);
+            var headersBytes = record.Headers.IsEmpty ? "{}"u8.ToArray() : record.Headers.ToByteArray();
+            await writeTypedAsync(headersBytes, NpgsqlDbType.Jsonb, cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(0, NpgsqlDbType.Integer, cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(record.CreatedAt, NpgsqlDbType.TimestampTz, cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(record.CreatedAt, NpgsqlDbType.TimestampTz, cancellationToken).ConfigureAwait(false);
 
             if (record.DeliverAt.HasValue)
-                await writer.WriteAsync(record.DeliverAt.Value, NpgsqlTypes.NpgsqlDbType.TimestampTz, cancellationToken).ConfigureAwait(false);
+                await writeTypedAsync(record.DeliverAt.Value, NpgsqlDbType.TimestampTz, cancellationToken).ConfigureAwait(false);
             else
-                await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                await writeNullAsync(cancellationToken).ConfigureAwait(false);
 
-            await writer.WriteAsync(0, NpgsqlTypes.NpgsqlDbType.Integer, cancellationToken).ConfigureAwait(false);
+            await writeTypedAsync(0, NpgsqlDbType.Integer, cancellationToken).ConfigureAwait(false);
+
+            if (postgreSqlOptions.EnableTenantColumn)
+            {
+                var rawTenantOrCompany = resolveTenantColumnValue(record);
+                if (postgreSqlOptions.TenantColumnIsUuid)
+                {
+                    if (!string.IsNullOrWhiteSpace(rawTenantOrCompany) && Guid.TryParse(rawTenantOrCompany, out var tenantUuid))
+                        await writeTypedAsync(tenantUuid, NpgsqlDbType.Uuid, cancellationToken).ConfigureAwait(false);
+                    else
+                        await writeNullAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(rawTenantOrCompany))
+                        await writeTypedAsync(rawTenantOrCompany, NpgsqlDbType.Varchar, cancellationToken).ConfigureAwait(false);
+                    else
+                        await writeNullAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
         }
-
-        await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -384,80 +702,245 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
         int batchSize,
         CancellationToken cancellationToken = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_fetchPendingSql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter("BatchSize", NpgsqlTypes.NpgsqlDbType.Integer) { Value = batchSize });
-        cmd.Parameters.Add(new NpgsqlParameter("OwnerId", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = _instanceId });
-        // Partition pruning: restrict to the MaxAgeDays window.
-        cmd.Parameters.Add(new NpgsqlParameter("MaxAgeDays", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (int)_options.MaxMessageAge.TotalDays });
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var list = new List<OutboxMessage>(batchSize);
+        if (_postgreSqlOptions.CustomClaimPendingCallback is not null && conn is NpgsqlConnection customConn)
+        {
+            return await _postgreSqlOptions.CustomClaimPendingCallback(
+                customConn,
+                _ownerIdText,
+                batchSize,
+                _postgreSqlOptions.LeaseDuration,
+                cancellationToken).ConfigureAwait(false);
+        }
 
-        int idOrd = reader.GetOrdinal("id");
-        int typeOrd = reader.GetOrdinal("type");
-        int payloadOrd = reader.GetOrdinal("payload");
-        int correlationIdOrd = reader.GetOrdinal("correlation_id");
-        int causationIdOrd = reader.GetOrdinal("causation_id");
-        int headersJsonOrd = reader.GetOrdinal("headers_json");
-        int createdAtOrd = reader.GetOrdinal("created_at");
-        int processedAtOrd = reader.GetOrdinal("processed_at");
-        int deliverAtOrd = reader.GetOrdinal("deliver_at");
-        int stateOrd = reader.GetOrdinal("state");
-        int errorOrd = reader.GetOrdinal("error");
-        int retryCountOrd = reader.GetOrdinal("retry_count");
+        if (_claimPendingFunctionSql is not null)
+        {
+            await using var fnCmd = CreateCommand(_claimPendingFunctionSql, conn, tx: null);
+            fnCmd.Parameters.Add(CreateOwnerParameter());
+            fnCmd.Parameters.Add(new NpgsqlParameter("BatchSize", NpgsqlDbType.Integer) { Value = batchSize });
+            fnCmd.Parameters.Add(new NpgsqlParameter("LeaseSeconds", NpgsqlDbType.Integer) { Value = _leaseSeconds });
+
+            await using var fnReader = await fnCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            return await ReadMessagesFromReaderAsync(fnReader, batchSize, fallbackTenantId: null, cancellationToken).ConfigureAwait(false);
+        }
+
+        DbTransaction? workerTx = null;
+        if (_postgreSqlOptions.WorkerSessionContextCallback is not null)
+        {
+            workerTx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            if (conn is NpgsqlConnection npgsqlConn && workerTx is NpgsqlTransaction npgsqlTx)
+            {
+                await _postgreSqlOptions.WorkerSessionContextCallback(npgsqlConn, npgsqlTx, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            await using var cmd = CreateCommand(_fetchPendingSql, conn, workerTx);
+            cmd.Parameters.Add(new NpgsqlParameter("BatchSize", NpgsqlDbType.Integer) { Value = batchSize });
+            cmd.Parameters.Add(CreateOwnerParameter());
+            cmd.Parameters.Add(new NpgsqlParameter("MaxAgeSeconds", NpgsqlDbType.Double) { Value = Math.Max(1.0, _options.MaxMessageAge.TotalSeconds) });
+            if (!string.IsNullOrWhiteSpace(_postgreSqlOptions.LeaseExpirationColumnName))
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("LeaseSeconds", NpgsqlDbType.Integer) { Value = _leaseSeconds });
+            }
+
+            List<OutboxMessage> list;
+            await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list = await ReadMessagesFromReaderAsync(reader, batchSize, fallbackTenantId: null, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (workerTx is not null)
+            {
+                await workerTx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return list;
+        }
+        catch
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies or resets the primary and any additional configured tenant session context parameters
+    /// on the specified database connection and optional transaction using PostgreSQL <c>set_config</c>.
+    /// </summary>
+    /// <param name="connection">The database connection on which session context parameters are applied.</param>
+    /// <param name="tenantId">The tenant identifier value, or <see langword="null"/> or white space to clear the setting.</param>
+    /// <param name="isLocal"><see langword="true"/> to scope the setting to <paramref name="transaction"/>; <see langword="false"/> for session-wide scope.</param>
+    /// <param name="transaction">The active database transaction required when <paramref name="isLocal"/> is <see langword="true"/>.</param>
+    /// <param name="options">Optional PostgreSQL storage options specifying the session setting names.</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests during the asynchronous operation.</param>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) session configuration operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">A configured session setting name in <paramref name="options"/> contains invalid characters.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="isLocal"/> is <see langword="true"/> and <paramref name="transaction"/> is <see langword="null"/>.</exception>
+    public static ValueTask ApplyTenantSessionContextAsync(
+        IDbConnection connection,
+        string? tenantId,
+        bool isLocal = true,
+        IDbTransaction? transaction = null,
+        PostgreSqlStorageOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        return PostgreSqlSessionContext.ApplyTenantSessionContextCoreAsync(
+            connection,
+            tenantId,
+            isLocal,
+            transaction,
+            options ?? new PostgreSqlStorageOptions(),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Fetches pending messages for processing while setting the PostgreSQL session context inside a transaction
+    /// to enforce Row-Level Security (RLS) policies safely.
+    /// </summary>
+    /// <param name="batchSize">The maximum number of pending messages to claim in the batch.</param>
+    /// <param name="tenantId">The non-empty tenant identifier applied to the transaction-local session context.</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests during the asynchronous operation.</param>
+    /// <returns>A <see cref="ValueTask{TResult}"/> representing the asynchronous claim operation. The result contains the claimed pending messages.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is empty or consists only of white-space characters.</exception>
+    public async ValueTask<IReadOnlyList<OutboxMessage>> FetchPendingWithTenantContextAsync(
+        int batchSize,
+        string tenantId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            await PostgreSqlSessionContext.ApplyTenantSessionContextCoreAsync(
+                conn,
+                tenantId,
+                isLocal: true,
+                transaction: tx,
+                _postgreSqlOptions,
+                cancellationToken).ConfigureAwait(false);
+
+            await using var cmd = CreateCommand(_fetchPendingSql, conn, tx);
+            cmd.Parameters.Add(new NpgsqlParameter("BatchSize", NpgsqlDbType.Integer) { Value = batchSize });
+            cmd.Parameters.Add(CreateOwnerParameter());
+            cmd.Parameters.Add(new NpgsqlParameter("MaxAgeSeconds", NpgsqlDbType.Double) { Value = Math.Max(1.0, _options.MaxMessageAge.TotalSeconds) });
+            if (!string.IsNullOrWhiteSpace(_postgreSqlOptions.LeaseExpirationColumnName))
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("LeaseSeconds", NpgsqlDbType.Integer) { Value = _leaseSeconds });
+            }
+
+            List<OutboxMessage> list;
+            await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list = await ReadMessagesFromReaderAsync(reader, batchSize, fallbackTenantId: tenantId, cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return list;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<List<OutboxMessage>> ReadMessagesFromReaderAsync(
+        DbDataReader reader,
+        int capacityHint,
+        string? fallbackTenantId,
+        CancellationToken cancellationToken)
+    {
+        var list = new List<OutboxMessage>(Math.Max(1, capacityHint));
+
+        int idOrd = TryGetOrdinal(reader, "id");
+        int typeOrd = TryGetOrdinal(reader, "type");
+        int payloadOrd = TryGetOrdinal(reader, "payload");
+        int correlationIdOrd = TryGetOrdinal(reader, "correlation_id");
+        int causationIdOrd = TryGetOrdinal(reader, "causation_id");
+        int headersJsonOrd = TryGetOrdinal(reader, "headers_json");
+        if (headersJsonOrd < 0) headersJsonOrd = TryGetOrdinal(reader, "headers");
+        int createdAtOrd = TryGetOrdinal(reader, "created_at");
+        if (createdAtOrd < 0) createdAtOrd = TryGetOrdinal(reader, "occurred_at");
+        int processedAtOrd = TryGetOrdinal(reader, "processed_at");
+        int deliverAtOrd = TryGetOrdinal(reader, "deliver_at");
+        int stateOrd = TryGetOrdinal(reader, "state");
+        int errorOrd = TryGetOrdinal(reader, "error");
+        int retryCountOrd = TryGetOrdinal(reader, "retry_count");
+        int fencingTokenOrd = TryGetOrdinal(reader, "fencing_token");
+        int configuredTenantColOrd = _postgreSqlOptions.EnableTenantColumn
+            ? TryGetOrdinal(reader, _postgreSqlOptions.TenantColumnName)
+            : TryGetOrdinal(reader, "company_id");
+        int explicitTenantIdOrd = TryGetOrdinal(reader, "tenant_id");
+        int explicitCompanyIdOrd = TryGetOrdinal(reader, "company_id");
 
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var id = reader.GetGuid(idOrd);
             var messageType = reader.GetString(typeOrd);
-            var payload = reader.IsDBNull(payloadOrd) ? "{}"u8.ToArray() : reader.GetFieldValue<byte[]>(payloadOrd);
+            var payload = payloadOrd < 0 || reader.IsDBNull(payloadOrd)
+                ? "{}"u8.ToArray()
+                : reader.GetFieldValue<byte[]>(payloadOrd);
 
-            var correlationId = reader.IsDBNull(correlationIdOrd) ? null : reader.GetString(correlationIdOrd);
+            var correlationId = correlationIdOrd < 0 || reader.IsDBNull(correlationIdOrd) ? null : reader.GetString(correlationIdOrd);
+            var causationId = causationIdOrd < 0 || reader.IsDBNull(causationIdOrd) ? null : reader.GetString(causationIdOrd);
+            var headersJson = headersJsonOrd < 0 || reader.IsDBNull(headersJsonOrd)
+                ? "{}"u8.ToArray()
+                : reader.GetFieldValue<byte[]>(headersJsonOrd);
+            var createdAt = createdAtOrd >= 0 && !reader.IsDBNull(createdAtOrd)
+                ? reader.GetFieldValue<DateTimeOffset>(createdAtOrd)
+                : DateTimeOffset.UtcNow;
+            var processedAt = processedAtOrd < 0 || reader.IsDBNull(processedAtOrd)
+                ? (DateTimeOffset?)null
+                : reader.GetFieldValue<DateTimeOffset>(processedAtOrd);
+            var deliverAt = deliverAtOrd < 0 || reader.IsDBNull(deliverAtOrd)
+                ? (DateTimeOffset?)null
+                : reader.GetFieldValue<DateTimeOffset>(deliverAtOrd);
+            var state = stateOrd >= 0 && !reader.IsDBNull(stateOrd) ? reader.GetInt32(stateOrd) : 1;
 
-            var causationId = reader.IsDBNull(causationIdOrd) ? null : reader.GetString(causationIdOrd);
-            var headersJson = reader.IsDBNull(headersJsonOrd) ? "{}"u8.ToArray() : reader.GetFieldValue<byte[]>(headersJsonOrd);
-            var createdAt = reader.GetFieldValue<DateTimeOffset>(createdAtOrd);
-
-            var processedAt = reader.IsDBNull(processedAtOrd) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(processedAtOrd);
-
-            var deliverAt = reader.IsDBNull(deliverAtOrd) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(deliverAtOrd);
-            var state = reader.GetInt32(stateOrd);
-            // F-03 AUDIT FIX: Validate the state returned by FetchPendingAsync.
-            //
-            // Expected post-UPDATE states are only 0 (Pending) or 1 (InFlight):
-            //   - 0 (Pending): can happen if the UPDATE races with another consumer's delete/reclaim.
-            //   - 1 (InFlight): the normal post-UPDATE state.
-            //
-            // State 3 (Failed) and 4 (DeadLettered) should NEVER appear here because the CTE
-            // UPDATE atomically transitions the row from state IN (0,3) to state=1. If state=3 or
-            // state=4 is returned, it indicates a bug in a custom IOutboxRepository implementation
-            // or an unexpected concurrent modification.
-            //
-            // The previous implementation accepted states {0,1,3,4} silently. This version:
-            //   - Still accepts {0,1,3,4} to avoid breaking custom implementations
-            //   - Emits a Debug.Assert in development builds to surface the bug immediately
-            //   - Emits Trace.TraceWarning for production monitoring via TraceListener
-            // Stryker disable all 
             if (!IsValidFetchedState(state))
             {
-                // Emit a warning visible in both development (Debug.Assert) and production (TraceWarning).
-                // Using Trace rather than ILogger to avoid a constructor breaking change.
-                // In production, configure a System.Diagnostics.TraceListener to capture this.
-                System.Diagnostics.Debug.Assert(
-                    condition: false,
-                    message: $"PostgreSqlOutboxRepository.FetchPendingAsync returned unexpected state={state} for message id={reader.GetGuid(idOrd)} ({reader.GetString(typeOrd)}). " +
-                             "Expected state 0 (Pending) or 1 (InFlight) after the CTE UPDATE. " +
-                             "This indicates a bug in a custom IOutboxRepository or unexpected concurrent modification.");
-                System.Diagnostics.Trace.TraceWarning(
-                    $"[EricksonLopez.Outbox] PostgreSqlOutboxRepository.FetchPendingAsync: unexpected state={state} for message id={reader.GetGuid(idOrd)} type={reader.GetString(typeOrd)}. Skipping row.");
                 continue;
             }
-            // Stryker restore all
 
+            var error = errorOrd < 0 || reader.IsDBNull(errorOrd) ? null : reader.GetString(errorOrd);
+            var retryCount = retryCountOrd >= 0 && !reader.IsDBNull(retryCountOrd) ? reader.GetInt32(retryCountOrd) : 0;
+            var fencingToken = fencingTokenOrd >= 0 && !reader.IsDBNull(fencingTokenOrd)
+                ? Convert.ToInt64(reader.GetValue(fencingTokenOrd), CultureInfo.InvariantCulture)
+                : 0L;
 
-            var error = reader.IsDBNull(errorOrd) ? null : reader.GetString(errorOrd);
-            var retryCount = reader.GetInt32(retryCountOrd);
+            var dbConfiguredTenantVal = configuredTenantColOrd >= 0 && !reader.IsDBNull(configuredTenantColOrd)
+                ? reader.GetValue(configuredTenantColOrd)?.ToString()
+                : null;
+            var dbExplicitTenantVal = explicitTenantIdOrd >= 0 && !reader.IsDBNull(explicitTenantIdOrd)
+                ? reader.GetValue(explicitTenantIdOrd)?.ToString()
+                : null;
+            var dbExplicitCompanyVal = explicitCompanyIdOrd >= 0 && !reader.IsDBNull(explicitCompanyIdOrd)
+                ? reader.GetValue(explicitCompanyIdOrd)?.ToString()
+                : null;
+
+            TryExtractTenantAndCompanyFromHeadersJson(headersJson, out var headerTenantId, out var headerCompanyId);
+
+            var resolvedCompanyId = dbExplicitCompanyVal ?? headerCompanyId ?? (string.Equals(_postgreSqlOptions.TenantColumnName, "company_id", StringComparison.OrdinalIgnoreCase) ? dbConfiguredTenantVal : null);
+            var resolvedTenantId = dbExplicitTenantVal ?? headerTenantId ?? dbConfiguredTenantVal ?? resolvedCompanyId ?? fallbackTenantId;
 
             list.Add(new OutboxMessage(
                 Id: id,
@@ -469,85 +952,330 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
                 CreatedAt: createdAt,
                 ProcessedAt: processedAt,
                 DeliverAt: deliverAt,
-                Status: (EricksonLopez.Outbox.OutboxMessageStatus)state,
+                Status: (OutboxMessageStatus)state,
                 RetryCount: retryCount,
                 Error: error
-            ));
+            )
+            {
+                TenantId = resolvedTenantId,
+                CompanyId = resolvedCompanyId,
+                FencingToken = fencingToken
+            });
         }
+
         return list;
     }
 
-    // F-03 AUDIT FIX: Renamed from IsValidState to IsValidFetchedState to more precisely
-    // document that this validates states that are valid AFTER the FetchPendingAsync CTE UPDATE.
-    // Expected: 0 (Pending) or 1 (InFlight) post-UPDATE. States 3 and 4 are defensively
-    // accepted to handle edge cases with custom implementations but trigger warnings above.
+    private static int TryGetOrdinal(DbDataReader reader, string columnName)
+    {
+        int count = reader.FieldCount;
+        for (int i = 0; i < count; i++)
+        {
+            if (string.Equals(reader.GetName(i), columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static void TryExtractTenantAndCompanyFromHeadersJson(
+        byte[] headersJson,
+        out string? tenantId,
+        out string? companyId)
+    {
+        tenantId = null;
+        companyId = null;
+        if (headersJson.Length <= 2)
+        {
+            return;
+        }
+
+        try
+        {
+            var reader = new Utf8JsonReader(headersJson);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return;
+            }
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    continue;
+                }
+
+                var key = reader.GetString();
+                if (!reader.Read())
+                {
+                    break;
+                }
+
+                if (reader.TokenType == JsonTokenType.String)
+                {
+                    var val = reader.GetString();
+                    if (tenantId is null &&
+                        (string.Equals(key, "x-tenant-id", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(key, "tenant-id", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        tenantId = val;
+                    }
+                    else if (companyId is null &&
+                             (string.Equals(key, "x-company-id", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(key, "company-id", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(key, "companyid", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(key, "app.current_company_id", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        companyId = val;
+                    }
+                }
+                else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                {
+                    reader.Skip();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed headers JSON during early metadata extraction
+        }
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static bool IsValidFetchedState(int state) => state is 0 or 1 or 3 or 4;
+    private static bool IsValidFetchedState(int state) => state is 0 or 1 or 2 or 3 or 4;
 
     /// <inheritdoc/>
-
     public async ValueTask MarkAsDispatchedAsync(
         IReadOnlyList<OutboxMessage> messages,
         CancellationToken cancellationToken = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_markDispatchedSql, conn);
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0) return;
 
-        // Pre-size to avoid List<T> buffer resizing on full batches.
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_postgreSqlOptions.CustomMarkDispatchedCallback is not null && conn is NpgsqlConnection customDispatchedConn)
+        {
+            await _postgreSqlOptions.CustomMarkDispatchedCallback(customDispatchedConn, _ownerIdText, messages, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (_completeMessageFunctionQualified is not null)
+        {
+            await using var batch = conn.CreateBatch();
+            var sql = $"SELECT {_completeMessageFunctionQualified}($1, $2, $3, $4);";
+            for (int i = 0; i < messages.Count; i++)
+            {
+                var batchCmd = new NpgsqlBatchCommand(sql);
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = messages[i].Id });
+                batchCmd.Parameters.Add(CreatePositionalOwnerParameter());
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = _options.DeleteOnDispatch });
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = messages[i].FencingToken });
+                batch.BatchCommands.Add(batchCmd);
+            }
+
+            await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         int capacity = messages.Count;
         using var idList = new PooledList<Guid>(capacity);
         using var createdAtList = new PooledList<DateTimeOffset>(capacity);
+        using var fencingTokenList = new PooledList<long>(capacity);
         for (int i = 0; i < messages.Count; i++)
         {
             idList[i] = messages[i].Id;
             createdAtList[i] = messages[i].CreatedAt;
+            fencingTokenList[i] = messages[i].FencingToken;
         }
 
-        cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idList });
-        cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = createdAtList });
-        cmd.Parameters.Add(new NpgsqlParameter("OwnerId", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = _instanceId });
+        if (_completeBatchFunctionSql is not null)
+        {
+            await using var batchFnCmd = CreateCommand(_completeBatchFunctionSql, conn, tx: null);
+            batchFnCmd.Parameters.Add(CreateOwnerParameter());
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = idList });
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAtList });
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("DeleteOnDispatch", NpgsqlDbType.Boolean) { Value = _options.DeleteOnDispatch });
+            await batchFnCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await ExecuteWorkerNonQueryAsync(
+            conn,
+            _markDispatchedSql,
+            cmd =>
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = idList });
+                cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAtList });
+                cmd.Parameters.Add(new NpgsqlParameter("FencingTokens", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = fencingTokenList });
+                cmd.Parameters.Add(CreateOwnerParameter());
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// Increments <c>retry_count</c> and applies an exponential backoff to <c>deliver_at</c>
-    /// (capped at <see cref="OutboxRuntimeOptions.MaxBackoffSeconds"/>) when setting the
-    /// Failed state. When <paramref name="isDeadLetter"/> is <see langword="true"/>, sets the state
-    /// to the dead-letter value (4) and skips backoff scheduling.
-    /// </para>
-    /// </remarks>
-
     public async ValueTask MarkAsFailedAsync(
         IReadOnlyList<OutboxMessage> messages,
         string error,
         bool isDeadLetter = false,
         CancellationToken cancellationToken = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_markFailedSql, conn);
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0) return;
 
-        // Pre-size to avoid List<T> buffer resizing on full batches.
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var truncatedError = TruncateError(error) ?? string.Empty;
+
+        if (_postgreSqlOptions.CustomMarkFailedCallback is not null && conn is NpgsqlConnection customFailedConn)
+        {
+            await _postgreSqlOptions.CustomMarkFailedCallback(customFailedConn, _ownerIdText, messages, truncatedError, isDeadLetter, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (_failMessageFunctionQualified is not null)
+        {
+            await using var batch = conn.CreateBatch();
+            var sql = $"SELECT {_failMessageFunctionQualified}($1, $2, $3, $4, $5, $6);";
+            for (int i = 0; i < messages.Count; i++)
+            {
+                var batchCmd = new NpgsqlBatchCommand(sql);
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = messages[i].Id });
+                batchCmd.Parameters.Add(CreatePositionalOwnerParameter());
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = truncatedError });
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = isDeadLetter });
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = _options.MaxBackoffSeconds });
+                batchCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = messages[i].FencingToken });
+                batch.BatchCommands.Add(batchCmd);
+            }
+
+            await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         int capacity = messages.Count;
         using var idList = new PooledList<Guid>(capacity);
         using var createdAtList = new PooledList<DateTimeOffset>(capacity);
+        using var fencingTokenList = new PooledList<long>(capacity);
         for (int i = 0; i < messages.Count; i++)
         {
             idList[i] = messages[i].Id;
             createdAtList[i] = messages[i].CreatedAt;
+            fencingTokenList[i] = messages[i].FencingToken;
         }
 
-        cmd.Parameters.Add(new NpgsqlParameter("State", NpgsqlTypes.NpgsqlDbType.Integer) { Value = isDeadLetter ? 4 : 3 });
-        cmd.Parameters.Add(new NpgsqlParameter("OwnerId", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = _instanceId });
-        cmd.Parameters.Add(new NpgsqlParameter("Error", NpgsqlTypes.NpgsqlDbType.Text) { Value = TruncateError(error) });
-        cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idList });
-        cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = createdAtList });
-        // P2-FIX: MaxBackoffSeconds is now configurable (default 3600s = 1 hour).
-        cmd.Parameters.Add(new NpgsqlParameter("MaxBackoffSeconds", NpgsqlTypes.NpgsqlDbType.Integer) { Value = _options.MaxBackoffSeconds });
+        if (_failBatchFunctionSql is not null)
+        {
+            await using var batchFnCmd = CreateCommand(_failBatchFunctionSql, conn, tx: null);
+            batchFnCmd.Parameters.Add(CreateOwnerParameter());
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = idList });
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAtList });
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("State", NpgsqlDbType.Integer) { Value = isDeadLetter ? 4 : 3 });
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("Error", NpgsqlDbType.Text) { Value = truncatedError });
+            batchFnCmd.Parameters.Add(new NpgsqlParameter("MaxBackoffSeconds", NpgsqlDbType.Integer) { Value = _options.MaxBackoffSeconds });
+            await batchFnCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await ExecuteWorkerNonQueryAsync(
+            conn,
+            _markFailedSql,
+            cmd =>
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("State", NpgsqlDbType.Integer) { Value = isDeadLetter ? 4 : 3 });
+                cmd.Parameters.Add(CreateOwnerParameter());
+                cmd.Parameters.Add(new NpgsqlParameter("Error", NpgsqlDbType.Text) { Value = (object?)TruncateError(error) ?? DBNull.Value });
+                cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = idList });
+                cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAtList });
+                cmd.Parameters.Add(new NpgsqlParameter("FencingTokens", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = fencingTokenList });
+                cmd.Parameters.Add(new NpgsqlParameter("MaxBackoffSeconds", NpgsqlDbType.Integer) { Value = _options.MaxBackoffSeconds });
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<int> RenewLeaseAsync(
+        IReadOnlyList<OutboxMessage> messages,
+        TimeSpan leaseExtension,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (leaseExtension <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leaseExtension), leaseExtension, "Lease extension must be greater than TimeSpan.Zero.");
+        }
+
+        if (messages.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        int capacity = messages.Count;
+        using var idList = new PooledList<Guid>(capacity);
+        using var createdAtList = new PooledList<DateTimeOffset>(capacity);
+        using var fencingTokenList = new PooledList<long>(capacity);
+        for (int i = 0; i < capacity; i++)
+        {
+            idList[i] = messages[i].Id;
+            createdAtList[i] = messages[i].CreatedAt;
+            fencingTokenList[i] = messages[i].FencingToken;
+        }
+
+        return await ExecuteWorkerNonQueryAsync(
+            conn,
+            _renewLeaseSql,
+            cmd =>
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = idList });
+                cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAtList });
+                cmd.Parameters.Add(new NpgsqlParameter("FencingTokens", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = fencingTokenList });
+                cmd.Parameters.Add(CreateOwnerParameter());
+                if (!string.IsNullOrWhiteSpace(_postgreSqlOptions.LeaseExpirationColumnName))
+                {
+                    cmd.Parameters.Add(new NpgsqlParameter("LeaseExtensionSeconds", NpgsqlDbType.Double) { Value = leaseExtension.TotalSeconds });
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask ReleaseInFlightAsync(
+        IReadOnlyList<OutboxMessage> messages,
+        DateTimeOffset? deliverAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0)
+        {
+            return;
+        }
+
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        int capacity = messages.Count;
+        using var idList = new PooledList<Guid>(capacity);
+        using var createdAtList = new PooledList<DateTimeOffset>(capacity);
+        using var fencingTokenList = new PooledList<long>(capacity);
+        for (int i = 0; i < capacity; i++)
+        {
+            idList[i] = messages[i].Id;
+            createdAtList[i] = messages[i].CreatedAt;
+            fencingTokenList[i] = messages[i].FencingToken;
+        }
+
+        await ExecuteWorkerNonQueryAsync(
+            conn,
+            _releaseInFlightSql,
+            cmd =>
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("Ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = idList });
+                cmd.Parameters.Add(new NpgsqlParameter("CreatedAts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = createdAtList });
+                cmd.Parameters.Add(new NpgsqlParameter("FencingTokens", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = fencingTokenList });
+                cmd.Parameters.Add(new NpgsqlParameter("DeliverAt", NpgsqlDbType.TimestampTz) { Value = deliverAt.HasValue ? (object)deliverAt.Value : DBNull.Value });
+                cmd.Parameters.Add(CreateOwnerParameter());
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -555,165 +1283,132 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
         TimeSpan staleTimeout,
         CancellationToken cancellationToken = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_reclaimSql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter("StaleSeconds", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (int)staleTimeout.TotalSeconds });
-        cmd.Parameters.Add(new NpgsqlParameter("MaxAgeDays", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (int)_options.MaxMessageAge.TotalDays });
-        // ISSUE-SQL3 FIX: Use configurable limit instead of the hardcoded 1000 in SQL.
-        cmd.Parameters.Add(new NpgsqlParameter("ReclaimLimit", NpgsqlTypes.NpgsqlDbType.Integer) { Value = _options.ReclaimBatchLimit });
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var sql = _reclaimFunctionSql ?? _reclaimSql;
 
-        var scalar = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-        return Convert.ToInt32(scalar, System.Globalization.CultureInfo.InvariantCulture);
+        var scalar = await ExecuteWorkerScalarAsync(
+            conn,
+            sql,
+            cmd =>
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("StaleSeconds", NpgsqlDbType.Integer) { Value = (int)staleTimeout.TotalSeconds });
+                if (_reclaimFunctionSql is not null)
+                {
+                    cmd.Parameters.Add(new NpgsqlParameter("MaxAgeDays", NpgsqlDbType.Integer) { Value = Math.Max(1, (int)Math.Ceiling(_options.MaxMessageAge.TotalDays)) });
+                }
+
+                cmd.Parameters.Add(new NpgsqlParameter("ReclaimLimit", NpgsqlDbType.Integer) { Value = _options.ReclaimBatchLimit });
+                cmd.Parameters.Add(new NpgsqlParameter("MaxRetryCount", NpgsqlDbType.Integer) { Value = _options.MaxRetryCount });
+            },
+            useWorkerCallback: _reclaimFunctionSql is null,
+            cancellationToken).ConfigureAwait(false);
+
+        return Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Dual-path implementation to avoid O(N) COUNT(*) on large tables.
-    ///
-    /// <para>
-    /// For tables with an estimated row count >= LargeTableThreshold rows,
-    /// returns the catalog estimate from <c>pg_stat_user_tables</c>.
-    /// </para>
-    ///
-    /// <para>
-    /// P2-FIX: For partitioned tables, the query aggregates <c>n_live_tup</c> from all child
-    /// partitions (matching <c>LIKE 'messages%'</c>) instead of only the parent table.
-    /// In PostgreSQL, the parent partitioned table always has <c>n_live_tup=0</c> â€” actual
-    /// row counts live in the child partitions. Without this fix, the estimate was always
-    /// 0 for partitioned deployments, causing the query to always take the slow exact-count path.
-    /// </para>
-    ///
-    /// <para>
-    /// <b>AUDIT-FIX: Upper-bound note</b>: When the catalog estimate path is taken (table &gt;=
-    /// <c>LargeTableThreshold</c> rows), the returned value is an <b>upper bound</b>: it counts
-    /// ALL live rows, including <c>state=1</c> (InFlight) and <c>state=4</c> (DeadLettered)
-    /// â€” not just <c>state=0</c> (Pending) and <c>state=3</c> (Failed).
-    /// With <c>DeleteOnDispatch=true</c> the over-estimate is typically small. However, in
-    /// deployments with large in-flight backlogs, the metric may appear higher than actual
-    /// pending count, potentially triggering false <c>Degraded</c> health check alerts.
-    /// Configure health check thresholds with an appropriate margin.
-    /// </para>
-    /// </remarks>
     public async ValueTask<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
-
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_pendingCountSql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter("Threshold", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (long)_options.LargeTableThreshold });
-        cmd.Parameters.Add(new NpgsqlParameter("Schema", NpgsqlTypes.NpgsqlDbType.Text) { Value = _options.SchemaName });
-        cmd.Parameters.Add(new NpgsqlParameter("Table", NpgsqlTypes.NpgsqlDbType.Text) { Value = _options.TableName });
-        // Stryker disable once all 
-        cmd.Parameters.Add(new NpgsqlParameter("TablePrefix", NpgsqlTypes.NpgsqlDbType.Text) { Value = _options.TableName + "_%" });
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
 
-        var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-        if (result is null or DBNull) return 0;
+        if (_pendingCountFunctionSql is not null)
+        {
+            await using var fnCmd = CreateCommand(_pendingCountFunctionSql, conn, tx: null);
+            var fnRes = await fnCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return fnRes is null or DBNull ? 0L : Convert.ToInt64(fnRes, CultureInfo.InvariantCulture);
+        }
 
-        var count = Convert.ToInt64(result, System.Globalization.CultureInfo.InvariantCulture);
-        return count;
+        var result = await ExecuteWorkerScalarAsync(
+            conn,
+            _pendingCountSql,
+            cmd =>
+            {
+                if (_options.DeleteOnDispatch)
+                {
+                    cmd.Parameters.Add(new NpgsqlParameter("Threshold", NpgsqlDbType.Bigint) { Value = (long)_options.LargeTableThreshold });
+                    cmd.Parameters.Add(new NpgsqlParameter("Schema", NpgsqlDbType.Text) { Value = _options.SchemaName });
+                    cmd.Parameters.Add(new NpgsqlParameter("Table", NpgsqlDbType.Text) { Value = _options.TableName });
+                    cmd.Parameters.Add(new NpgsqlParameter("TablePrefix", NpgsqlDbType.Text) { Value = _options.TableName + "_%" });
+                }
+            },
+            useWorkerCallback: true,
+            cancellationToken).ConfigureAwait(false);
+
+        return result is null or DBNull ? 0L : Convert.ToInt64(result, CultureInfo.InvariantCulture);
     }
+
     /// <inheritdoc/>
-    /// <remarks>
-    /// PostgreSQL implementation: single-row SELECT by id. Because the table is partitioned
-    /// by RANGE on <c>created_at</c>, a lookup by id alone requires scanning all partition
-    /// children. For production use with very large tables, consider passing <c>created_at</c>
-    /// as a hint to enable partition pruning via an overload.
-    /// </remarks>
     public async ValueTask<OutboxMessage?> GetMessageAsync(
         Guid id,
-        CancellationToken cancellationToken = default)
-    {
-        var fullTableName = $"\"{_options.SchemaName}\".\"{_options.TableName}\"";
-
-        var sql = $"""
-            SELECT id, type, payload, correlation_id, causation_id, headers_json,
-                   created_at, processed_at, deliver_at, state, error, retry_count
-            FROM {fullTableName}
-            WHERE id = @Id
-            LIMIT 1;
-            """;
-
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter("Id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = id });
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            return null;
-
-        var idOrd = reader.GetOrdinal("id");
-        var typeOrd = reader.GetOrdinal("type");
-        var payloadOrd = reader.GetOrdinal("payload");
-        var correlationIdOrd = reader.GetOrdinal("correlation_id");
-        var causationIdOrd = reader.GetOrdinal("causation_id");
-        var headersJsonOrd = reader.GetOrdinal("headers_json");
-        var createdAtOrd = reader.GetOrdinal("created_at");
-        var processedAtOrd = reader.GetOrdinal("processed_at");
-        var deliverAtOrd = reader.GetOrdinal("deliver_at");
-        var stateOrd = reader.GetOrdinal("state");
-        var errorOrd = reader.GetOrdinal("error");
-        var retryCountOrd = reader.GetOrdinal("retry_count");
-
-        return new OutboxMessage(
-            Id: reader.GetGuid(idOrd),
-            MessageType: reader.GetString(typeOrd),
-            Payload: reader.IsDBNull(payloadOrd) ? System.Text.Encoding.UTF8.GetBytes("{}") : reader.GetFieldValue<byte[]>(payloadOrd),
-            CorrelationId: reader.IsDBNull(correlationIdOrd) ? null : reader.GetString(correlationIdOrd),
-            CausationId: reader.IsDBNull(causationIdOrd) ? null : reader.GetString(causationIdOrd),
-            Headers: reader.IsDBNull(headersJsonOrd) ? System.Text.Encoding.UTF8.GetBytes("{}") : reader.GetFieldValue<byte[]>(headersJsonOrd),
-            CreatedAt: reader.GetFieldValue<DateTimeOffset>(createdAtOrd),
-            ProcessedAt: reader.IsDBNull(processedAtOrd) ? null : reader.GetFieldValue<DateTimeOffset>(processedAtOrd),
-            DeliverAt: reader.IsDBNull(deliverAtOrd) ? null : reader.GetFieldValue<DateTimeOffset>(deliverAtOrd),
-            Status: (OutboxMessageStatus)reader.GetInt32(stateOrd),
-            RetryCount: reader.GetInt32(retryCountOrd),
-            Error: reader.IsDBNull(errorOrd) ? null : reader.GetString(errorOrd)
-        );
-    }
+        CancellationToken cancellationToken = default) =>
+        await GetMessageCoreAsync(id, createdAtHint: null, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// S-01 AUDIT FIX: Partition-pruning implementation.
-    /// When <paramref name="createdAtHint"/> is provided, adds AND created_at = @CreatedAt
-    /// to the WHERE clause. For RANGE-partitioned tables (partitioned by created_at),
-    /// this allows PostgreSQL's query planner to prune all partitions except the single target
-    /// partition, turning an O(N-partitions) sequential scan into an O(1) index seek.
-    /// When createdAtHint is null, falls back to the full-table scan path.
-    /// </remarks>
     public async ValueTask<OutboxMessage?> GetMessageAsync(
         Guid id,
         DateTimeOffset? createdAtHint,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await GetMessageCoreAsync(id, createdAtHint, cancellationToken).ConfigureAwait(false);
+
+    private async ValueTask<OutboxMessage?> GetMessageCoreAsync(
+        Guid id,
+        DateTimeOffset? createdAtHint,
+        CancellationToken cancellationToken)
     {
-        if (createdAtHint is null)
-            return await GetMessageAsync(id, cancellationToken).ConfigureAwait(false);
-
         var fullTableName = $"\"{_options.SchemaName}\".\"{_options.TableName}\"";
-        var sql = $"SELECT id, type, payload, correlation_id, causation_id, headers_json, created_at, processed_at, deliver_at, state, error, retry_count FROM {fullTableName} WHERE id = @Id AND created_at = @CreatedAt LIMIT 1;";
+        var selectTenantColumn = _postgreSqlOptions.EnableTenantColumn ? $", \"{_postgreSqlOptions.TenantColumnName}\"" : string.Empty;
+        var createdFilter = createdAtHint.HasValue ? " AND created_at = @CreatedAt" : string.Empty;
+        var sql = $"SELECT id, type, payload, correlation_id, causation_id, headers_json, created_at, processed_at, deliver_at, state, error, retry_count, fencing_token{selectTenantColumn} FROM {fullTableName} WHERE id = @Id{createdFilter} LIMIT 1;";
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter("Id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = id });
-        cmd.Parameters.Add(new NpgsqlParameter("CreatedAt", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = createdAtHint.Value });
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        DbTransaction? workerTx = null;
+        if (_postgreSqlOptions.WorkerSessionContextCallback is not null)
+        {
+            workerTx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            if (conn is NpgsqlConnection npgsqlConn && workerTx is NpgsqlTransaction npgsqlTx)
+            {
+                await _postgreSqlOptions.WorkerSessionContextCallback(npgsqlConn, npgsqlTx, cancellationToken).ConfigureAwait(false);
+            }
+        }
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var cmd = CreateCommand(sql, conn, workerTx);
+            cmd.Parameters.Add(new NpgsqlParameter("Id", NpgsqlDbType.Uuid) { Value = id });
+            if (createdAtHint.HasValue)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("CreatedAt", NpgsqlDbType.TimestampTz) { Value = createdAtHint.Value });
+            }
 
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            return null;
+            List<OutboxMessage> list;
+            await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list = await ReadMessagesFromReaderAsync(reader, 1, fallbackTenantId: null, cancellationToken).ConfigureAwait(false);
+            }
 
-        return new OutboxMessage(
-            Id: reader.GetGuid(reader.GetOrdinal("id")),
-            MessageType: reader.GetString(reader.GetOrdinal("type")),
-            Payload: reader.IsDBNull(reader.GetOrdinal("payload")) ? System.Text.Encoding.UTF8.GetBytes("{}") : reader.GetFieldValue<byte[]>(reader.GetOrdinal("payload")),
-            CorrelationId: reader.IsDBNull(reader.GetOrdinal("correlation_id")) ? null : reader.GetString(reader.GetOrdinal("correlation_id")),
-            CausationId: reader.IsDBNull(reader.GetOrdinal("causation_id")) ? null : reader.GetString(reader.GetOrdinal("causation_id")),
-            Headers: reader.IsDBNull(reader.GetOrdinal("headers_json")) ? System.Text.Encoding.UTF8.GetBytes("{}") : reader.GetFieldValue<byte[]>(reader.GetOrdinal("headers_json")),
-            CreatedAt: reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("created_at")),
-            ProcessedAt: reader.IsDBNull(reader.GetOrdinal("processed_at")) ? null : reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("processed_at")),
-            DeliverAt: reader.IsDBNull(reader.GetOrdinal("deliver_at")) ? null : reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("deliver_at")),
-            Status: (OutboxMessageStatus)reader.GetInt32(reader.GetOrdinal("state")),
-            RetryCount: reader.GetInt32(reader.GetOrdinal("retry_count")),
-            Error: reader.IsDBNull(reader.GetOrdinal("error")) ? null : reader.GetString(reader.GetOrdinal("error"))
-        );
+            if (workerTx is not null)
+            {
+                await workerTx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return list.Count > 0 ? list[0] : null;
+        }
+        catch
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.DisposeAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -724,37 +1419,184 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
     {
         if (batchSize <= 0) return 0;
 
-        await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_purgeDispatchedSql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter("Cutoff", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = cutoff });
-        cmd.Parameters.Add(new NpgsqlParameter("BatchSize", NpgsqlTypes.NpgsqlDbType.Integer) { Value = batchSize });
-
-        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await ExecuteWorkerNonQueryAsync(
+            conn,
+            _purgeDispatchedSql,
+            cmd =>
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("Cutoff", NpgsqlDbType.TimestampTz) { Value = cutoff });
+                cmd.Parameters.Add(new NpgsqlParameter("BatchSize", NpgsqlDbType.Integer) { Value = batchSize });
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Truncates an error string to fit the 4000-character database column limit,
-    /// preserving the beginning and end of the message for maximum diagnostic value.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The first 3500 characters typically contain the exception type and primary message.
-    /// The last 449 characters typically contain the innermost stack frames.
-    /// A truncation marker is inserted at the cut point so operators know the message was truncated.
-    /// </para>
-    /// </remarks>
+    private async ValueTask<int> ExecuteWorkerNonQueryAsync(
+        DbConnection conn,
+        string sql,
+        Action<DbCommand> bindParameters,
+        CancellationToken cancellationToken)
+    {
+        DbTransaction? workerTx = null;
+        if (_postgreSqlOptions.WorkerSessionContextCallback is not null)
+        {
+            workerTx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            if (conn is NpgsqlConnection npgsqlConn && workerTx is NpgsqlTransaction npgsqlTx)
+            {
+                await _postgreSqlOptions.WorkerSessionContextCallback(npgsqlConn, npgsqlTx, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            await using var cmd = CreateCommand(sql, conn, workerTx);
+            bindParameters(cmd);
+            var affected = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            if (workerTx is not null)
+            {
+                await workerTx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return affected;
+        }
+        catch
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async ValueTask<object?> ExecuteWorkerScalarAsync(
+        DbConnection conn,
+        string sql,
+        Action<DbCommand> bindParameters,
+        bool useWorkerCallback,
+        CancellationToken cancellationToken)
+    {
+        DbTransaction? workerTx = null;
+        if (useWorkerCallback && _postgreSqlOptions.WorkerSessionContextCallback is not null)
+        {
+            workerTx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            if (conn is NpgsqlConnection npgsqlConn && workerTx is NpgsqlTransaction npgsqlTx)
+            {
+                await _postgreSqlOptions.WorkerSessionContextCallback(npgsqlConn, npgsqlTx, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            await using var cmd = CreateCommand(sql, conn, workerTx);
+            bindParameters(cmd);
+            var scalar = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+
+            if (workerTx is not null)
+            {
+                await workerTx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return scalar;
+        }
+        catch
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (workerTx is not null)
+            {
+                await workerTx.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private string? ResolveTenantColumnValue(OutboxMessage record) =>
+        string.Equals(_postgreSqlOptions.TenantColumnName, "company_id", StringComparison.OrdinalIgnoreCase)
+            ? record.CompanyId ?? record.TenantId
+            : record.TenantId ?? record.CompanyId;
+
+    private static DbCommand CreateCommand(string sql, DbConnection conn, DbTransaction? tx)
+    {
+        var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        if (tx is not null)
+        {
+            cmd.Transaction = tx;
+        }
+
+        return cmd;
+    }
+
+    private static async ValueTask<DbConnection> OpenDataSourceConnectionAsync(NpgsqlDataSource dataSource, CancellationToken ct) =>
+        await dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+
+    private static async ValueTask<DbConnection> OpenFactoryConnectionAsync(Func<DbConnection> factory, CancellationToken ct)
+    {
+        var conn = factory() ?? throw new InvalidOperationException("The configured PostgreSQL connection factory returned null.");
+        if (conn.State != ConnectionState.Open)
+        {
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+        }
+
+        return conn;
+    }
+
+    private (DbConnection Connection, DbTransaction Transaction) ValidateTransaction(IOutboxTransactionContext transaction)
+    {
+        if (transaction is null)
+        {
+            throw new InvalidOperationException("Active database transaction is required.");
+        }
+
+        var conn = transaction.Connection as DbConnection;
+        if (conn is null || (!_allowAbstractDbTypes && conn is not NpgsqlConnection))
+        {
+            throw new InvalidOperationException("Transaction must be associated with an NpgsqlConnection.");
+        }
+
+        var npgsqlTx = transaction.Transaction as DbTransaction;
+        if (npgsqlTx is null || (!_allowAbstractDbTypes && npgsqlTx is not NpgsqlTransaction))
+        {
+            throw new InvalidOperationException("Active NpgsqlTransaction is required.");
+        }
+
+        if (npgsqlTx.Connection is not null && !ReferenceEquals(npgsqlTx.Connection, conn))
+        {
+            throw new InvalidOperationException("Transaction does not belong to the provided NpgsqlConnection.");
+        }
+
+        return (conn, npgsqlTx);
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static string? TruncateError(string? error)
     {
         if (error is null || error.Length <= 4000) return error;
         const string marker = " ... [TRUNCATED] ... ";
-        // Preserve first 3500 chars + marker (21 chars) + last 449 chars = 3970 chars total (< 4000)
         return string.Concat(error.AsSpan(0, 3530), marker, error.AsSpan(error.Length - 449));
     }
 
-    [System.Text.RegularExpressions.GeneratedRegex("^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, 1000)]
-    private static partial System.Text.RegularExpressions.Regex SchemaNameRegex();
+    [GeneratedRegex("^[a-zA-Z0-9_]+$", RegexOptions.None, 1000)]
+    private static partial Regex SchemaNameRegex();
 
+    [GeneratedRegex(@"^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)?\(\)$", RegexOptions.None, 1000)]
+    private static partial Regex SafeZeroArgFunctionCallRegex();
 
     internal sealed class PooledList<T> : IList<T>, IDisposable
     {
@@ -803,19 +1645,9 @@ public sealed partial class PostgreSqlOutboxRepository : IOutboxRepository
         {
             if (_array != null)
             {
-                // P2-5 AUDIT FIX: Clear array before returning to pool for consistency
-                // with the project's convention (see OutboxMessageBuilder). Prevents
-                // stale data from leaking across unrelated pool consumers.
-                // Stryker disable once all 
                 System.Buffers.ArrayPool<T>.Shared.Return(_array, clearArray: true);
                 _array = null;
             }
         }
     }
 }
-
-
-
-
-
-

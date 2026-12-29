@@ -17,6 +17,7 @@ public class OutboxMessageAnalyzerTests
 {
     private static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(string source)
     {
+        _ = typeof(EricksonLopez.Inbox.InboxConsumerAttribute).Assembly;
         var workspace = new AdhocWorkspace();
         var references = AppDomain.CurrentDomain.GetAssemblies()
             .Where(a => !a.IsDynamic && !string.IsNullOrWhiteSpace(a.Location))
@@ -133,6 +134,33 @@ namespace Test {
 }";
         var diags = await GetDiagnosticsAsync(source);
         diags.Should().Contain(d => d.Id == "OUTBOX003");
+    }
+
+    [Fact]
+    public async Task CanonicalInboxAbstractionsAttributes_Should_Suppress_OUTBOX003()
+    {
+        var source = @"
+using EricksonLopez.Inbox;
+namespace MassTransit {
+    public interface IConsumer<T> { }
+}
+namespace Test {
+    [InboxConsumer]
+    public class ParameterlessInboxHandler : MassTransit.IConsumer<object> { }
+
+    [InboxConsumer(""orders.created"")]
+    public class AliasedInboxHandler : MassTransit.IConsumer<object> { }
+
+    [IdempotentConsumer]
+    public class IdempotentHandler : MassTransit.IConsumer<object> { }
+
+    public class MethodDecoratedHandler : MassTransit.IConsumer<object> {
+        [EricksonLopez.Inbox.InboxConsumer]
+        public void Consume(object msg) { }
+    }
+}";
+        var diags = await GetDiagnosticsAsync(source);
+        diags.Where(d => d.Id == "OUTBOX003").Should().BeEmpty();
     }
 
     [Fact]
@@ -628,6 +656,7 @@ public class TransactionRequiredAnalyzerTests
 {
     private static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(string source)
     {
+        _ = typeof(EricksonLopez.Inbox.InboxConsumerAttribute).Assembly;
         var workspace = new AdhocWorkspace();
         var project = workspace.AddProject("TestProj", LanguageNames.CSharp)
             .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
@@ -794,6 +823,7 @@ public class OutboxMessageAnalyzerEdgeCasesTests
 {
     private static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(string source)
     {
+        _ = typeof(EricksonLopez.Inbox.InboxConsumerAttribute).Assembly;
         var workspace = new AdhocWorkspace();
         var project = workspace.AddProject("TestProj", LanguageNames.CSharp)
             .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
@@ -2050,7 +2080,7 @@ namespace Test {
         d7.Category.Should().Be("Reliability");
         d7.DefaultSeverity.Should().Be(DiagnosticSeverity.Warning);
         d7.IsEnabledByDefault.Should().BeTrue();
-        d7.Description.ToString().Should().Be("Outbox writes must be transactional. If StoreAsync receives null, messages may be persisted without the accompanying business transaction, violating the exactly-once guarantee.");
+        d7.Description.ToString().Should().Be("Outbox writes must be transactional. If StoreAsync receives null, messages may be persisted without the accompanying business transaction, violating the transactional atomicity and at-least-once delivery guarantee.");
 
         // OUTBOX008
         var d8 = OutboxMessageAnalyzer.AbandonedBuilderRule;
@@ -2148,7 +2178,9 @@ namespace Test {
         var source = @"
 using System.Threading.Tasks;
 namespace EricksonLopez.Outbox {
-    public struct DispatchResult {}
+    public struct DispatchResult {
+        public static DispatchResult Ok() => default;
+    }
     public interface IBrokerPublisher {
         ValueTask<DispatchResult> PublishRawAsync(string topic, byte[] payload);
     }
@@ -2169,7 +2201,7 @@ namespace Test {
             return default;
         }
         public ValueTask<EricksonLopez.Outbox.DispatchResult> PublishRawAsync(string topic, byte[] payload) {
-            return new ValueTask<EricksonLopez.Outbox.DispatchResult>(new EricksonLopez.Outbox.DispatchResult());
+            return new ValueTask<EricksonLopez.Outbox.DispatchResult>(EricksonLopez.Outbox.DispatchResult.Ok());
         }
     }
 }";
@@ -3548,6 +3580,128 @@ namespace Test {
         diags.Where(d => d.Id == "OUTBOX008").Should().BeEmpty();
     }
 
+
+    [Fact]
+    public async Task ForensicRemediation_AllFixedAnalyzerRules_Should_Behave_Accurately()
+    {
+        var source = @"
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Text.Json.Serialization;
+
+namespace System.Text.Json.Serialization {
+    public abstract class JsonSerializerContext {}
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+    public class JsonSerializableAttribute : Attribute {
+        public JsonSerializableAttribute(Type type) {}
+    }
+}
+namespace EricksonLopez.Outbox.Contracts {
+    public class OutboxMessageAttribute : Attribute {
+        public OutboxMessageAttribute(string alias) {}
+    }
+}
+namespace EricksonLopez.Outbox {
+    public interface IOutboxTransactionContext {}
+    public interface IOutboxTransactionContextAccessor {}
+    public struct DispatchResult {
+        public static DispatchResult Ok() => default;
+    }
+    public interface IBrokerPublisher {
+        ValueTask<DispatchResult> PublishRawAsync(string topic, byte[] payload);
+    }
+    public class OutboxMessageBuilder<T> {
+        public OutboxMessageBuilder<T> WithTransaction(IOutboxTransactionContext tx) => this;
+        public OutboxMessageBuilder<T> WithAmbientTransaction(IOutboxTransactionContextAccessor acc) => this;
+        public OutboxMessageBuilder<T> WithHeader(string k, string v) => this;
+        public ValueTask StoreAsync(CancellationToken ct = default) => default;
+    }
+    public interface IOutbox {
+        ValueTask StoreAsync<T>(T msg, IOutboxTransactionContext tx, CancellationToken ct = default);
+    }
+    public static class OutboxPublishExtensions {
+        public static OutboxMessageBuilder<T> Publish<T>(this IOutbox outbox, T msg) => new OutboxMessageBuilder<T>();
+    }
+    public class ExponentialBackoffPolicy {
+        public ExponentialBackoffPolicy(int maxAttempts) {}
+    }
+    public class OutboxDispatcherOptions {
+        public int MaxRetryCount { get; set; }
+    }
+    public class OutboxOptions {
+        public void UseProtobufSerializer() {}
+        public void UseMessagePackSerializer() {}
+    }
+    public abstract class IdempotentEventHandler<T> {}
+}
+namespace Test {
+    using EricksonLopez.Outbox;
+    using EricksonLopez.Outbox.Contracts;
+
+    public interface IConsumer<T> {}
+
+    // OUTBOX003: IdempotentEventHandler base suppresses warning
+    public sealed class SafeConsumer : IdempotentEventHandler<OrderOuter.NestedEvent>, IConsumer<OrderOuter.NestedEvent> {}
+
+    public static class OrderOuter {
+        [OutboxMessage(""order.nested"")]
+        public sealed class NestedEvent {
+            public Guid Id { get; set; }
+        }
+    }
+
+    // OUTBOX013 skipped because UseProtobufSerializer is configured below!
+    public partial class UnrelatedApiJsonContext : JsonSerializerContext {}
+
+    // OUTBOX012: new DispatchResult() and ValueTask.FromResult<DispatchResult>(default) detected
+    public sealed class BadPubNew : IBrokerPublisher {
+        public ValueTask<DispatchResult> PublishRawAsync(string topic, byte[] payload) =>
+            new ValueTask<DispatchResult>(new DispatchResult());
+    }
+    public sealed class BadPubFromResult : IBrokerPublisher {
+        public ValueTask<DispatchResult> PublishRawAsync(string topic, byte[] payload) =>
+            ValueTask.FromResult<DispatchResult>(default);
+    }
+
+    public sealed class ServiceUsage {
+        public void AddOutbox(Action<OutboxOptions> configure) {}
+
+        public async Task Execute(IOutbox outbox, IOutboxTransactionContext tx, IOutboxTransactionContextAccessor acc) {
+            // OUTBOX005: UseProtobufSerializer recognized
+            AddOutbox(o => o.UseProtobufSerializer());
+
+            // OUTBOX004: ExponentialBackoffPolicy recognized
+            _ = new ExponentialBackoffPolicy(0);
+
+            // OUTBOX009: OutboxDispatcherOptions.MaxRetryCount = 0 recognized
+            var disp = new OutboxDispatcherOptions();
+            disp.MaxRetryCount = 0;
+
+            // OUTBOX007: default transaction detected
+            await outbox.StoreAsync(new OrderOuter.NestedEvent(), default(IOutboxTransactionContext));
+
+            // OUTBOX008 + OUTBOX010: local builder variable with WithTransaction and WithAmbientTransaction -> NO false positives!
+            var b1 = outbox.Publish(new OrderOuter.NestedEvent());
+            b1.WithTransaction(tx);
+            b1.WithHeader(""k"", ""v"");
+            await b1.StoreAsync();
+
+            await outbox.Publish(new OrderOuter.NestedEvent()).WithAmbientTransaction(acc).StoreAsync();
+        }
+    }
+}";
+        var diags = await GetDiagnosticsAsync(source);
+        diags.Should().NotContain(d => d.Id == "OUTBOX003");
+        diags.Should().NotContain(d => d.Id == "OUTBOX005");
+        diags.Should().NotContain(d => d.Id == "OUTBOX008");
+        diags.Should().NotContain(d => d.Id == "OUTBOX010");
+        diags.Should().NotContain(d => d.Id == "OUTBOX013");
+        diags.Count(d => d.Id == "OUTBOX004").Should().Be(1);
+        diags.Count(d => d.Id == "OUTBOX007").Should().Be(1);
+        diags.Count(d => d.Id == "OUTBOX009").Should().Be(1);
+        diags.Count(d => d.Id == "OUTBOX012").Should().Be(2);
+    }
 
     private sealed class TestAnalysisContext : AnalysisContext
     {

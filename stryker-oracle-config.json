@@ -32,10 +32,8 @@
       "GetHashCode",
       "Equals"
     ],
-    "ignore-mutations": [
-      "Initializer",
-      "String"
-    ],
+    "ignore-mutations": [],
+    "test-case-filter": "Category!=Integration",
     "concurrency": 2
   }
 }

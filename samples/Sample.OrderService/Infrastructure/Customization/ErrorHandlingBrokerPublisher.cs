@@ -8,15 +8,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Sample.OrderService.Infrastructure.Customization;
 
-/// <summary>
-/// Showcase Publisher
-/// Demonstrates how an <see cref="IBrokerPublisher"/> should handle errors
-/// and return the different states of <see cref="DispatchResult"/>.
-/// </summary>
-/// <remarks>
-/// This publisher doesn't send messages to a real broker. It prints them to the console
-/// and simulates random errors to demonstrate the dispatcher's retry policies.
-/// </remarks>
 public sealed class ErrorHandlingBrokerPublisher : IBrokerPublisher
 {
     private readonly ILogger<ErrorHandlingBrokerPublisher> _logger;
@@ -27,7 +18,6 @@ public sealed class ErrorHandlingBrokerPublisher : IBrokerPublisher
         _logger = logger;
     }
 
-    /// <inheritdoc/>
     public ValueTask<DispatchResult> PublishRawAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

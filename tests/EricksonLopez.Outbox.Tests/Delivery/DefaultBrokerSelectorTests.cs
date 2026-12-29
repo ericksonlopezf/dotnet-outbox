@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using AwesomeAssertions;
 using EricksonLopez.Outbox.Dispatcher;
-using EricksonLopez.Result;
 using NSubstitute;
 using Xunit;
 

@@ -2,10 +2,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Oracle storage provider for EricksonLopez.Outbox. Enables reliable, high-performance, Zero-Reflection, NativeAOT-ready outbox pattern implementation using Oracle Database.</Description>
-    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;oracle;oracle-database;persistence;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <Description>Oracle storage provider for EricksonLopez.Outbox. Enables reliable, high-performance outbox pattern implementation using Oracle Database.</Description>
+    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;oracle;odp-net;persistence</PackageTags>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <!-- EX-AOT-PARTIAL: Oracle.ManagedDataAccess.Core relies on reflection and non-AOT ADO.NET driver internals -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <EnablePackageValidation>false</EnablePackageValidation>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    
+    <InternalsVisibleTo Include="EricksonLopez.Outbox.Storage.Oracle.Tests" />
   </ItemGroup>
 </Project>
 

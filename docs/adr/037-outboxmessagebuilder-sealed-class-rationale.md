@@ -39,7 +39,12 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     private bool _disposed;
     private MetadataEntry[]? _headersArray; // rented from ArrayPool<MetadataEntry>.Shared
     private int _headerCount;
-    // ...
+
+    public void Dispose()
+    {
+        _disposed = true;
+    }
+}
 
     public void Dispose()
     {

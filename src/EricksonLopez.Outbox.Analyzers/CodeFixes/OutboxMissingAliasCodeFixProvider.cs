@@ -32,33 +32,92 @@ public sealed class OutboxMissingAliasCodeFixProvider : CodeFixProvider
     /// <inheritdoc/>
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = (await context.Document.GetSyntaxRootAsync(context.CancellationToken))!;
-
         var diagnostic = context.Diagnostics[0];
-        var diagnosticSpan = diagnostic.Location.SourceSpan;
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return;
+        }
 
-        var typeDecl = root.FindToken(diagnosticSpan.Start)
-            .Parent?
-            .AncestorsAndSelf()
-            .OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault();
+        var target = await ResolveTargetMessageTypeAsync(
+            context.Document,
+            diagnostic,
+            context.CancellationToken).ConfigureAwait(false);
 
-        if (typeDecl is null) return;
+        if (target is null)
+        {
+            return;
+        }
+
+        var (targetDocument, typeDecl) = target.Value;
 
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: Title,
-                createChangedDocument: ct => AddOutboxMessageAttributeAsync(context.Document, typeDecl, ct),
+                createChangedSolution: ct => AddOutboxMessageAttributeAsync(targetDocument, typeDecl, ct),
                 equivalenceKey: Title),
             diagnostic);
     }
 
-    private static async Task<Document> AddOutboxMessageAttributeAsync(
+    internal static async Task<(Document TargetDocument, TypeDeclarationSyntax TypeDecl)?> ResolveTargetMessageTypeAsync(
+        Document contextDocument,
+        Diagnostic diagnostic,
+        CancellationToken ct)
+    {
+        var solution = contextDocument.Project.Solution;
+        var diagDoc = (diagnostic.Location.SourceTree is not null
+            ? solution.GetDocument(diagnostic.Location.SourceTree)
+            : null) ?? contextDocument;
+
+        var root = await diagDoc.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+        if (root is null)
+        {
+            return null;
+        }
+
+        var diagnosticSpan = diagnostic.Location.SourceSpan;
+        var tokenParent = root.FindToken(diagnosticSpan.Start).Parent;
+        if (tokenParent is null)
+        {
+            return null;
+        }
+
+        // If the diagnostic points to a call site (StoreAsync<TMsg> / Publish<TMsg>), resolve TMsg's declaration
+        var invocation = tokenParent.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
+        if (invocation is not null)
+        {
+            var semanticModel = await diagDoc.GetSemanticModelAsync(ct).ConfigureAwait(false);
+            if (semanticModel?.GetSymbolInfo(invocation, ct).Symbol is IMethodSymbol method)
+            {
+                if (method.TypeArguments.FirstOrDefault() is INamedTypeSymbol targetType)
+                {
+                    var declRef = targetType.DeclaringSyntaxReferences.FirstOrDefault();
+                    if (declRef is null)
+                    {
+                        return null;
+                    }
+
+                    var targetDoc = solution.GetDocument(declRef.SyntaxTree);
+                    var declNode = await declRef.GetSyntaxAsync(ct).ConfigureAwait(false);
+                    if (targetDoc is not null && declNode is TypeDeclarationSyntax resolvedTypeDecl)
+                    {
+                        return (targetDoc, resolvedTypeDecl);
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        var typeDecl = tokenParent.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+        return typeDecl is not null ? (diagDoc, typeDecl) : null;
+    }
+
+    private static async Task<Solution> AddOutboxMessageAttributeAsync(
         Document document,
         TypeDeclarationSyntax typeDecl,
         CancellationToken ct)
     {
-        var root = (await document.GetSyntaxRootAsync(ct))!;
+        var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
 
         var typeName = typeDecl.Identifier.Text;
         var alias = ToKebabCase(typeName);
@@ -79,18 +138,22 @@ public sealed class OutboxMissingAliasCodeFixProvider : CodeFixProvider
 
         var newTypeDecl = typeDecl.AddAttributeLists(attributeList);
         var newRoot = root.ReplaceNode(typeDecl, newTypeDecl);
-        return document.WithSyntaxRoot(newRoot);
+        return document.WithSyntaxRoot(newRoot).Project.Solution;
     }
 
     internal static string ToKebabCase(string input)
     {
         var result = new StringBuilder();
-        for (int i = 0; i < input.Length; i++)
+        for (var i = 0; i < input.Length; i++)
         {
             if (i > 0 && char.IsUpper(input[i]))
+            {
                 result.Append('.');
+            }
+
             result.Append(char.ToLowerInvariant(input[i]));
         }
+
         return result.ToString();
     }
 }

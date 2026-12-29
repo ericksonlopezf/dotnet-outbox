@@ -12,7 +12,6 @@ using EricksonLopez.Outbox.Dispatcher;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Pipeline;
 using EricksonLopez.Outbox.Tests.Infrastructure;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -534,10 +533,11 @@ public partial class OutboxChannelTests
             var msg = new OutboxMessage(Guid.NewGuid(), "Type", ReadOnlyMemory<byte>.Empty, null, null, ReadOnlyMemory<byte>.Empty, DateTimeOffset.UtcNow, null, null, OutboxMessageStatus.Pending, 0, null);
             await _channel.WriteAsync(msg, CancellationToken.None);
 
-            // White-box test rationale: tests internal fast batch-filling logic boundary under simulated elapsed tick threshold
+            // White-box test rationale: tests internal fast batch-filling logic boundary under simulated elapsed timestamp threshold
             var method = ReflectionTestHelper.GetMethodOrThrow(typeof(OutboxChannel), "FillBatchFast");
             var batch = new List<OutboxMessage>();
-            method.Invoke(_channel, new object[] { batch, Environment.TickCount64 - 100 });
+            long startTimestamp = TimeProvider.System.GetTimestamp() - (long)(0.1 * TimeProvider.System.TimestampFrequency);
+            method.Invoke(_channel, new object[] { batch, startTimestamp });
 
             batch.Should().HaveCount(1);
         }

@@ -3,10 +3,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using EricksonLopez.Outbox.Diagnostics;
 using EricksonLopez.Outbox.Dispatcher;
 using EricksonLopez.Outbox.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace EricksonLopez.Outbox.Hosting;
@@ -20,18 +22,17 @@ namespace EricksonLopez.Outbox.Hosting;
 /// of pending messages in the outbox.
 /// </para>
 /// <para>
-/// <b>Health status logic:</b>
-/// <list type="bullet">
-///   <item><description><b>Healthy</b>: Dispatcher is running, and pending messages are ≤ <see cref="OutboxHealthCheckOptions.WarningThreshold"/>.</description></item>
-///   <item><description><b>Degraded</b>: Dispatcher is running but pending messages reach or exceed the threshold.</description></item>
-///   <item><description><b>Unhealthy</b>: Dispatcher is not running, or retrieving the pending count failed.</description></item>
-/// </list>
+/// Health status logic:
 /// </para>
+/// <list type="bullet">
+///   <item><term>Healthy</term><description>Dispatcher is running, and pending messages are less than or equal to <see cref="OutboxHealthCheckOptions.WarningThreshold"/>.</description></item>
+///   <item><term>Degraded</term><description>Dispatcher is running, and pending messages reach or exceed <see cref="OutboxHealthCheckOptions.WarningThreshold"/>.</description></item>
+///   <item><term>Unhealthy</term><description>Dispatcher is not running, or retrieving the pending count failed.</description></item>
+/// </list>
 /// <para>
-/// <b>Producer-only deployments:</b>
-/// If no <see cref="OutboxDispatcherBackgroundService"/> is registered, the health check inherently
-/// assumes a producer-only pattern. It will report <b>Healthy</b> and include a note that no dispatcher
-/// is configured for this specific process.
+/// Producer-only deployments: if no <see cref="OutboxDispatcherBackgroundService"/> is registered,
+/// the health check assumes a producer-only pattern and reports <see cref="HealthStatus.Healthy"/>
+/// with metadata indicating that no dispatcher is configured for the process.
 /// </para>
 /// </remarks>
 [System.CLSCompliant(false)]
@@ -68,8 +69,19 @@ public sealed class OutboxHealthCheck : IHealthCheck
         HealthCheckContext context,
         CancellationToken cancellationToken = default)
     {
-        // P1-FIX: Optional resolution — supports only-producer deployments.
+        // -FIX: Optional resolution — supports producer-only deployments while resolving live singleton dispatcher.
         var dispatcher = _serviceProvider.GetService<OutboxDispatcherBackgroundService>();
+        if (dispatcher is null)
+        {
+            foreach (var hosted in _serviceProvider.GetServices<IHostedService>())
+            {
+                if (hosted is OutboxDispatcherBackgroundService hostedDispatcher)
+                {
+                    dispatcher = hostedDispatcher;
+                    break;
+                }
+            }
+        }
 
         if (dispatcher == null)
         {
@@ -100,13 +112,14 @@ public sealed class OutboxHealthCheck : IHealthCheck
         }
         catch (Exception ex)
         {
+            var sanitizer = _serviceProvider.GetService<IErrorSanitizer>() ?? new DefaultErrorSanitizer();
             return HealthCheckResult.Unhealthy(
                 "Failed to retrieve outbox pending message count.",
                 exception: ex,
                 data: new Dictionary<string, object>
                 {
                     ["dispatcher_state"] = "running",
-                    ["error"] = ex.Message
+                    ["error"] = sanitizer.Sanitize(ex)
                 });
         }
 

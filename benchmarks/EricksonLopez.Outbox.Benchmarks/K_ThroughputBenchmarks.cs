@@ -54,8 +54,23 @@ public class K_ThroughputBenchmarks
         public ValueTask<int> ReclaimStaleMessagesAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0);
 
+        public ValueTask<int> RenewLeaseAsync(IReadOnlyList<OutboxMessage> messages, TimeSpan leaseExtension, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
+
+        public ValueTask ReleaseInFlightAsync(IReadOnlyList<OutboxMessage> messages, DateTimeOffset? deliverAt = null, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+
         public ValueTask<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0L);
+
+        public ValueTask<OutboxMessage?> GetMessageAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<OutboxMessage?>(null);
+
+        public ValueTask<OutboxMessage?> GetMessageAsync(Guid id, DateTimeOffset? createdAtHint, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<OutboxMessage?>(null);
+
+        public ValueTask<int> PurgeDispatchedMessagesAsync(DateTimeOffset cutoff, int batchSize = 1000, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
     }
 
     private sealed class DummyTypeResolver : EricksonLopez.Outbox.Serialization.IOutboxMessageTypeResolver
@@ -103,7 +118,3 @@ public class K_ThroughputBenchmarks
         await _outbox.StoreAsync(_testEvent, _transaction);
     }
 }
-
-
-
-

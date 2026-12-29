@@ -1,309 +1,277 @@
-<!-- Copyright © Erickson Lopez. MIT License. -->
+﻿<!-- Copyright © Erickson Lopez. MIT License. -->
 
-# EricksonLopez.Outbox Architecture Guide & Functional Map
+# EricksonLopez.Outbox & EricksonLopez.Inbox Architecture Guide
 
-This document describes the internal architecture, layer transitions, and execution flow of the `EricksonLopez.Outbox` and `EricksonLopez.Inbox` ecosystem.
+This document defines the architectural topology, 44-package dependency graph, execution contracts, concurrency model, and fault trees for the `EricksonLopez.Outbox` and `EricksonLopez.Inbox` ecosystem (v4.0.0, pure `.NET 10 LTS`).
 
 ---
 
-## 1. Architectural Overview & System Layers
-
-### 1.1. Clean Architecture System Layers
-
-The ecosystem is structured into distinct, decoupled layers conforming to Clean Architecture and DDD principles:
+## 1. Clean Architecture System Layers (`flowchart TD`)
 
 ```mermaid
 flowchart TD
     subgraph ClientApp["Client Application Layer"]
-        Service["Application Service / Command Handler"]
-        Domain["Domain Entities & Aggregates"]
+        Service["Application Service / Handler"]
+        Domain["Domain Entities and Aggregates"]
     end
 
-    subgraph CoreAbstractions["Core Abstractions & Domain Contracts"]
-        IOutbox["IOutbox / OutboxMessageBuilder"]
-        IOutboxTx["IOutboxTransactionContext"]
-        IOutboxSerializer["IOutboxSerializer"]
-        Contracts["[OutboxMessage] / [InboxConsumer]"]
+    subgraph CoreAbstractions["Core Abstractions and Compile-Time Contracts"]
+        IOutbox["IOutbox / OutboxMessageBuilder&lt;TMessage&gt;"]
+        IOutboxTx["IOutboxTransactionContext / DbTransactionContext"]
+        IOutboxSerializer["IOutboxSerializer / NativeAotJsonSerializer"]
+        Attrs["[OutboxMessage] / [InboxConsumer] / [IdempotentConsumer]"]
     end
 
-    subgraph PersistenceLayer["Persistence & Storage Layer"]
-        OutboxRepo["IOutboxRepository (SQL / NoSQL)"]
+    subgraph PersistenceLayer["Outbox and Inbox Persistence Layer"]
+        OutboxRepo["IOutboxRepository (8 Storage Backends)"]
         DLQRepo["IDeadLetterRepository"]
-        InboxRepo["IIdempotencyRepository"]
-        DB[(Target Database - PostgreSQL / SQL Server / etc.)]
+        InboxStore["IInboxStore (8 Backends + InMemory)"]
+        InboxDLQ["IInboxDeadLetterStore (PostgreSQL RLS + InMemory)"]
+        DB[("Transactional Database")]
     end
 
-    subgraph DispatcherLayer["Dispatcher & Processing Engine"]
-        Poller["AdaptivePoller / BackgroundService"]
-        Channel["Channel<OutboxMessage> (Backpressure)"]
-        Pipeline["OutboxPipeline (Middlewares)"]
+    subgraph DispatcherLayer["Dispatcher and Processing Engine"]
+        Poller["OutboxDispatcherBackgroundService / IPollerWakeup"]
+        Channel["Bounded Channel&lt;OutboxMessage&gt;"]
+        Pipeline["OutboxPipeline (IOutboxMiddleware)"]
     end
 
-    subgraph TransportLayer["Transport & Broker Layer"]
-        BrokerPub["IBrokerPublisher"]
-        Retry["RetryPolicy / CircuitBreaker"]
-        Broker[(External Broker - RabbitMQ / Kafka / Azure SB)]
+    subgraph TransportLayer["Transport and Broker Layer"]
+        BrokerSel["IBrokerSelector / ITenantBrokerRouter"]
+        Retry["RetryDispatcherInterceptor / CircuitBreakerState"]
+        BrokerPub["IBrokerPublisher / ITypedBrokerPublisher"]
+        Broker[("External Message Broker")]
     end
 
-    subgraph ConsumerLayer["Consumer & Inbox Deduplication Layer"]
+    subgraph ConsumerLayer["Consumer and Two-Phase Inbox Layer"]
         InboxFilter["IInboxConsumerFilter / IdempotentEndpointFilter"]
-        ConsumerHandler["Consumer Message Handler"]
+        EventHandler["IdempotentEventHandler&lt;TEvent&gt;"]
+        ConsumerHandler["Consumer Handler"]
     end
 
-    Service -->|1. StoreAsync| IOutbox
-    Domain -.->|Events| Service
-    IOutbox -->|2. Serialize| IOutboxSerializer
-    IOutbox -->|3. Insert in TX| OutboxRepo
-    OutboxRepo -->|4. Atomic Write| DB
-    
-    Poller -->|5. FetchPendingAsync (SKIP LOCKED)| OutboxRepo
-    Poller -->|6. Write to Channel| Channel
-    Channel -->|7. Consume Parallel| Pipeline
-    Pipeline -->|8. Publish via BrokerPublisher| BrokerPub
-    BrokerPub -->|9. Physical Network Publish| Broker
-    BrokerPub -->|10. DispatchResult| Pipeline
-    Pipeline -->|11a. Success: MarkAsDispatched| OutboxRepo
-    Pipeline -->|11b. Fatal: MarkAsFailed / DLQ| DLQRepo
-    
-    Broker -->|12. Deliver Message| ConsumerHandler
-    ConsumerHandler -->|13. Intercept & Deduplicate| InboxFilter
-    InboxFilter -->|14. Check / Record Processed| InboxRepo
+    Service -->|"StoreAsync / Publish"| IOutbox
+    Domain -.->|"Domain Events"| Service
+    IOutbox -->|"Serialize"| IOutboxSerializer
+    IOutbox -->|"InsertAsync in Tx"| OutboxRepo
+    OutboxRepo -->|"Atomic Write"| DB
+
+    Poller -->|"FetchPendingAsync (SKIP LOCKED)"| OutboxRepo
+    Poller -->|"Write Batch"| Channel
+    Channel -->|"Consume Parallel"| Pipeline
+    Pipeline -->|"Select Route"| BrokerSel
+    BrokerSel -->|"Wrap Policy"| Retry
+    Retry -->|"PublishRawAsync"| BrokerPub
+    BrokerPub -->|"Network Publish"| Broker
+    BrokerPub -->|"DispatchResult"| Pipeline
+    Pipeline -->|"MarkAsDispatchedAsync"| OutboxRepo
+    Pipeline -->|"FailFatal / MaxRetryCount"| DLQRepo
+
+    Broker -->|"Deliver Message"| ConsumerHandler
+    ConsumerHandler -->|"ExecuteIdempotentlyAsync"| InboxFilter
+    ConsumerHandler -->|"HandleAsync"| EventHandler
+    InboxFilter -->|"TryClaimAsync / CompleteAsync"| InboxStore
+    InboxFilter -->|"Quarantine Poison Msg"| InboxDLQ
 ```
 
-### 1.2. Internal Project Dependency Graph
+---
+
+## 2. 44-Package Dependency Topology (`flowchart TD`)
 
 ```mermaid
 flowchart TD
-    subgraph Tier0["Tier 0: Foundational Abstractions & Contracts"]
+    subgraph Tier0["Tier 0: Zero-Dependency Contracts"]
         OutboxAbstr["EricksonLopez.Outbox.Abstractions"]
         InboxAbstr["EricksonLopez.Inbox.Abstractions"]
     end
 
-    subgraph Tier1["Tier 1: Core Processing Engines"]
-        OutboxCore["EricksonLopez.Outbox (Core Engine & Dispatcher)"]
-        InboxCore["EricksonLopez.Inbox (Deduplication Engine)"]
-        OutboxInbox["EricksonLopez.Outbox.Inbox (Outbox-Inbox Bridge)"]
-        OutboxEvents["EricksonLopez.Outbox.Events"]
-        InboxEvents["EricksonLopez.Outbox.Inbox.Events"]
+    subgraph Tier1["Tier 1: Core Engines and Tooling"]
+        OutboxCore["EricksonLopez.Outbox"]
+        InboxCore["EricksonLopez.Inbox"]
+        Analyzers["EricksonLopez.Outbox.Analyzers (netstandard2.0)"]
+        Generators["EricksonLopez.Outbox.SourceGenerators (netstandard2.0)"]
     end
 
-    subgraph Tier2Storage["Tier 2: Storage Providers"]
-        PgStorage["Storage.PostgreSql"]
-        MsStorage["Storage.SqlServer"]
-        MyStorage["Storage.MySql"]
-        MaStorage["Storage.MariaDb"]
-        OraStorage["Storage.Oracle"]
-        SqliteStorage["Storage.Sqlite"]
-        MongoStorage["Storage.MongoDb"]
-        EFStorage["EntityFrameworkCore"]
+    subgraph Tier2OutboxStorage["Tier 2: Outbox Storage (8 Packages)"]
+        PgOutbox["Outbox.Storage.PostgreSql"]
+        MsOutbox["Outbox.Storage.SqlServer"]
+        MyOutbox["Outbox.Storage.MySql"]
+        MaOutbox["Outbox.Storage.MariaDb"]
+        OraOutbox["Outbox.Storage.Oracle"]
+        SqOutbox["Outbox.Storage.Sqlite"]
+        MgOutbox["Outbox.Storage.MongoDb"]
+        EfOutbox["Outbox.EntityFrameworkCore"]
     end
 
-    subgraph Tier2Brokers["Tier 2: Broker Publishers"]
-        RmqBroker["Brokers.RabbitMQ"]
-        KafkaBroker["Brokers.Kafka"]
-        AsbBroker["Brokers.AzureServiceBus"]
-        AehBroker["Brokers.AzureEventHubs"]
-        SqsBroker["Brokers.AwsSqs"]
-        GpsBroker["Brokers.GooglePubSub"]
-        NatsBroker["Brokers.Nats"]
-        RedisBroker["Brokers.RedisStreams"]
+    subgraph Tier2InboxStorage["Tier 2: Inbox Storage and Adapters (9 Packages)"]
+        PgInbox["Inbox.PostgreSql"]
+        MsInbox["Inbox.SqlServer"]
+        MyInbox["Inbox.MySql"]
+        MaInbox["Inbox.MariaDb"]
+        OraInbox["Inbox.Oracle"]
+        SqInbox["Inbox.Sqlite"]
+        EfInbox["Inbox.EntityFrameworkCore"]
+        AspInbox["Inbox.AspNetCore"]
+        EvtInbox["Inbox.Events"]
     end
 
-    subgraph Tier2Adapters["Tier 2: Framework Integrations & Serializers"]
-        MassTransit["MassTransit"]
-        Mediator["Mediator"]
-        MediatR["MediatR (Legacy)"]
-        NServiceBus["NServiceBus"]
-        Rebus["Rebus"]
-        Brighter["Brighter"]
-        Dapr["Dapr"]
-        Aspire["Aspire"]
-        MsgPack["Serialization.MessagePack"]
-        Proto["Serialization.Protobuf"]
-        InboxHttp["Inbox.AspNetCore"]
-    end
-
-    subgraph Tooling["Compiler & IDE Tooling"]
-        Analyzers["EricksonLopez.Outbox.Analyzers"]
-        Generators["EricksonLopez.Outbox.SourceGenerators"]
+    subgraph Tier2Brokers["Tier 2: Brokers, Bridges, Serializers, Observability (19 Packages)"]
+        Brokers["Brokers.{RabbitMQ,Kafka,AzureServiceBus,AzureEventHubs,AwsSqs,GooglePubSub,Nats,RedisStreams}"]
+        Bridges["MassTransit / Mediator / MediatR / NServiceBus / Rebus / Brighter / Dapr / Events"]
+        Observability["Outbox.Aspire / Outbox.OpenTelemetry"]
+        Serializers["Serialization.MessagePack / Serialization.Protobuf"]
+        Testing["Outbox.Testing"]
     end
 
     OutboxAbstr --> OutboxCore
     InboxAbstr --> InboxCore
-    OutboxAbstr --> OutboxInbox
-    InboxAbstr --> OutboxInbox
-    OutboxAbstr --> OutboxEvents
-    InboxAbstr --> InboxEvents
-
-    OutboxAbstr --> Tier2Storage
+    OutboxAbstr --> Tier2OutboxStorage
+    OutboxCore --> Tier2OutboxStorage
+    InboxAbstr --> Tier2InboxStorage
+    InboxCore --> Tier2InboxStorage
     OutboxAbstr --> Tier2Brokers
-    OutboxAbstr --> Tier2Adapters
-    OutboxCore --> Tier2Adapters
-
-    Generators -.->|Generates Type Maps| OutboxCore
-    Analyzers -.->|Enforces Invariants| OutboxCore
+    OutboxCore --> Tier2Brokers
+    Generators -.->|"Emits UseGeneratedTypes()"| OutboxCore
+    Analyzers -.->|"Enforces OUTBOX001-013"| OutboxCore
 ```
 
 ---
 
-## 2. End-to-End Functional Flow & Layer Transitions
-
-### 2.1. Layer 1: Application Entry Point & Transaction Scope
-- The application executes business operations within an active database transaction (`DbTransaction`, `IDbContextTransaction`, or native driver transaction).
-- The caller invokes `IOutbox.StoreAsync<T>(message, transactionContext, ct)` or uses the fluent builder `IOutbox.Publish(message)...StoreAsync(ct)`.
-- **Invariants Enforced:**
-  - The transaction context must be open and matching the underlying storage driver.
-  - The message type must be registered via `[OutboxMessage("alias")]` or the type resolver if `ThrowOnUnregisteredType=true`.
-  - The payload size must not exceed `MaxPayloadSizeInBytes` (default: 1 MB).
-
-### 2.2. Layer 2: Serialization & Envelope Construction
-- `IOutboxSerializer` (e.g., `NativeAotJsonSerializer`, `ProtobufOutboxSerializer`, `MessagePackOutboxSerializer`) serializes the payload to binary or UTF-8 bytes (`ReadOnlyMemory<byte>`).
-- Structured headers (`CorrelationId`, `CausationId`, custom headers) are serialized to standard JSON.
-- An `OutboxMessage` record is constructed with:
-  - `Id`: Generated `Guid` (v7 / sequential recommended).
-  - `MessageType`: Stable alias string (e.g., `"order.created.v1"`).
-  - `Payload`: Binary byte array.
-  - `CreatedAt`: `DateTimeOffset.UtcNow`.
-  - `DeliverAt`: Optional delayed delivery timestamp.
-  - `State`: `OutboxMessageStatus.Pending` (0).
-
-### 2.3. Layer 3: Persistence Layer (Atomic Database Write)
-- The storage implementation (`PostgreSqlOutboxRepository`, `SqlServerOutboxRepository`, `EntityFrameworkCoreOutboxRepository`, etc.) executes an `INSERT` statement within the **same** ambient transaction.
-- **Unified Commit:** The caller commits the transaction. If the database commit succeeds, both domain changes and outbox messages are durable. If the commit fails, everything rolls back.
-
-### 2.4. Layer 4: Dispatcher & Polling Engine
-- The background daemon `OutboxDispatcherService` runs an `AdaptivePoller`:
-  - When messages are pending, polling interval is `0ms` (maximum throughput).
-  - When the queue is empty, the interval backs off to `PollingInterval` (default: 500ms).
-  - External triggers can invoke `IPollerWakeup.Wakeup()` to immediately cancel delay and trigger a poll.
-- **Concurrency & Multi-Instance Coordination:**
-  - PostgreSQL: `SELECT ... FOR UPDATE SKIP LOCKED`
-  - SQL Server: `SELECT ... WITH (UPDLOCK, READPAST, ROWLOCK)`
-  - MySQL / MariaDB: `SELECT ... FOR UPDATE SKIP LOCKED`
-  - Oracle: `SELECT ... FOR UPDATE SKIP LOCKED`
-  - MongoDB: Optimistic document locking with atomic status transitions.
-- Read messages transition to `InFlight` (1) and are fed into an internal bounded `Channel<OutboxMessage>` with capacity `ChannelCapacity` (default: 1,000) providing backpressure.
-
-### 2.5. Layer 5: Middleware Pipeline
-- Messages in the channel are consumed by worker tasks up to `MaxDegreeOfParallelism`.
-- Each message traverses the `OutboxPipeline` comprising registered `IOutboxMiddleware` instances (e.g., Telemetry, Logging, Header Enrichment, Message Filtering, Circuit Breaking).
-- If `HasOnlySingletonMiddlewares=true`, the compiled pipeline delegate is cached per batch, eliminating per-message runtime allocations.
-
-### 2.6. Layer 6: Broker Publishing & Result Resolution
-- The terminal step in the pipeline invokes `IBrokerPublisher.PublishRawAsync(message, metadata, context)`.
-- The publisher returns a `DispatchResult`:
-  - `DispatchResult.Ok()`: Successfully delivered.
-  - `DispatchResult.FailAndRetry(exception, incrementRetryCount)`: Transient error; will back off and retry.
-  - `DispatchResult.FailFatal(exception)`: Permanent error (e.g., payload corrupt, schema rejected); routes to DLQ immediately.
-
-### 2.7. Layer 7: Confirmation & Dead Letter Queue (DLQ)
-- Successful messages:
-  - If `DeleteOnDispatch=true` (recommended default): Message is `DELETE`d from the table.
-  - If `DeleteOnDispatch=false`: Status is updated to `Dispatched` (2) with `ProcessedAt = UtcNow`.
-- Failed messages:
-  - If `retryCount < MaxRetryCount`: Scheduled for retry with exponential backoff: `POWER(2, retry_count) * 10s`.
-  - If `retryCount >= MaxRetryCount` or fatal error: Message is transferred to `IDeadLetterRepository` (`dead_letter_messages` table) with reason and error details, and removed from active queue.
-
-### 2.8. Layer 8: Inbox Deduplication & Idempotency
-- When receiving messages on the consumer side, `IInboxIdempotencyChecker` / `IInboxConsumerFilter` intercepts execution:
-  - Atomically checks if `(MessageId, ConsumerId)` exists in `inbox_messages` / `idempotency_records`.
-  - If duplicate: Skips handler execution and returns success.
-  - If new: Records processing within the consumer's local transaction and executes domain logic.
-
-### 2.9. Layer 9: Cleanup & Retention Daemons
-- `OutboxCleanupService` runs periodically to purge dispatched messages older than retention limits.
-- `InboxCleanupBackgroundService` purges expired idempotency records older than `RetentionPeriod` (default: 7 days) and `DuplicateDetectionWindow` (default: 30 days).
-
----
-
-## 3. Detailed Mermaid Diagrams
-
-### 3.1. Outbox Message Lifecycle State Diagram
+## 3. End-to-End Archetype III Flow (`flowchart LR`)
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending: StoreAsync() in DB Transaction
-    Pending --> InFlight: AdaptivePoller FetchPendingAsync (SKIP LOCKED)
-    InFlight --> Dispatched: BrokerPublisher returns DispatchResult.Ok()
-    InFlight --> Pending: Transient failure & retryCount < MaxRetryCount (Exponential Backoff)
-    InFlight --> DeadLettered: Fatal failure OR retryCount >= MaxRetryCount
-    InFlight --> Pending: Crash Recovery (ReclaimStaleMessagesAsync after ReclaimTimeout)
-    Dispatched --> [*]: Purged by OutboxCleanupService (or DeleteOnDispatch)
-    DeadLettered --> [*]: Manual inspection / Deleted via IDeadLetterRepository
+flowchart LR
+    Entry["1. Command / Event Entry"] --> Serialize["2. AOT Serialization and Type Resolution"]
+    Serialize --> Persist["3. Atomic DB Write (Outbox)"]
+    Persist --> Poll["4. SKIP LOCKED Poll + Lease Fence"]
+    Poll --> Publish["5. Pipeline + Broker + W3C Trace"]
+    Publish --> Deduplicate["6. Two-Phase Inbox Claim / Complete"]
+    Deduplicate --> Recovery["7. Ack, Lease Reclaim and DLQ"]
+    Recovery --> Cleanup["8. Retention Purge and DLQ Replay"]
 ```
 
-### 3.2. Sequential Dispatch Pipeline Flow
+---
+
+## 4. Runtime Sequence Interaction (`sequenceDiagram`)
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant D as OutboxDispatcher
-    participant R as IOutboxRepository
-    participant P as OutboxPipeline
-    participant M as IOutboxMiddleware
-    participant B as IBrokerPublisher
-    participant K as Broker (RabbitMQ/Kafka)
-    participant DLQ as IDeadLetterRepository
+    participant Producer as "OrderService"
+    participant Collector as "ScopedOutboxCollector / IOutbox"
+    participant Repo as "IOutboxRepository"
+    participant Worker as "OutboxDispatcherBackgroundService"
+    participant Pub as "IBrokerPublisher"
+    participant Filter as "IInboxConsumerFilter"
+    participant Inbox as "IInboxStore"
 
-    D->>R: FetchPendingAsync(batchSize) [SKIP LOCKED]
-    R-->>D: List<OutboxMessage>
-    loop For each message in batch
-        D->>P: ExecuteAsync(message, context)
-        P->>M: InvokeAsync(context, next)
-        M->>B: PublishRawAsync(message, metadata)
-        B->>K: Send Physical Packet
-        alt Physical Send Succeeded
-            K-->>B: ACK
-            B-->>M: DispatchResult.Ok()
-            M-->>P: DispatchResult.Ok()
-            P-->>D: Success
-            D->>R: MarkAsDispatchedAsync([message])
-        else Transient Failure (Network/Timeout)
-            K-->>B: NACK / Timeout Exception
-            B-->>M: DispatchResult.FailAndRetry(ex)
-            M-->>P: DispatchResult.FailAndRetry(ex)
-            P-->>D: Retry
-            D->>R: MarkAsFailedAsync([message], ex.Message, isDeadLetter: false)
-        else Fatal Failure (Poison Message / Schema Invalid)
-            B-->>M: DispatchResult.FailFatal(ex)
-            M-->>P: DispatchResult.FailFatal(ex)
-            P-->>D: Fatal
-            D->>DLQ: InsertAsync(DeadLetterMessage)
-            D->>R: MarkAsFailedAsync([message], ex.Message, isDeadLetter: true)
-        end
-    end
+    Producer->>Collector: "Enqueue() / StoreAsync(msg, tx)"
+    Collector->>Repo: "InsertAsync() / InsertBatchAsync()"
+    Producer->>Repo: "DbTransaction.CommitAsync()"
+    Worker->>Repo: "FetchPendingAsync(batchSize)"
+    Repo-->>Worker: "Claimed OutboxMessage list (FencingToken)"
+    Worker->>Pub: "PublishRawAsync(message, metadata, context)"
+    Pub-->>Worker: "DispatchResult.Ok()"
+    Worker->>Repo: "MarkAsDispatchedAsync(messages)"
+    Pub->>Filter: "Deliver event to consumer"
+    Filter->>Inbox: "TryClaimAsync(entry, leaseDuration)"
+    Inbox-->>Filter: "InboxClaimResult.Claimed"
+    Filter->>Inbox: "CompleteAsync(messageId, consumerName)"
 ```
 
 ---
 
-## 4. Multi-Instance Concurrency & High Availability
-
-In a horizontally scaled Kubernetes cluster with multiple instances running the Dispatcher background service:
+## 5. Outbox & Inbox Lifecycle State Machine (`stateDiagram-v2`)
 
 ```mermaid
-graph TD
-    subgraph KubernetesCluster["Kubernetes Deployment (3 Replicas)"]
-        Pod1["Pod 1 (Dispatcher Service)"]
-        Pod2["Pod 2 (Dispatcher Service)"]
-        Pod3["Pod 3 (Dispatcher Service)"]
-    end
-
-    subgraph DatabaseEngine["High Availability PostgreSQL Cluster"]
-        DBMaster[("Primary Database (outbox_messages table)")]
-    end
-
-    subgraph BrokerCluster["Message Broker Cluster"]
-        RMQCluster["RabbitMQ / Kafka Cluster"]
-    end
-
-    Pod1 -->|SELECT FOR UPDATE SKIP LOCKED (Batch 1-100)| DBMaster
-    Pod2 -->|SELECT FOR UPDATE SKIP LOCKED (Batch 101-200)| DBMaster
-    Pod3 -->|SELECT FOR UPDATE SKIP LOCKED (Batch 201-300)| DBMaster
-
-    Pod1 -->|Publish Batch 1-100| RMQCluster
-    Pod2 -->|Publish Batch 101-200| RMQCluster
-    Pod3 -->|Publish Batch 201-300| RMQCluster
+stateDiagram-v2
+    [*] --> Pending : "StoreAsync()"
+    Pending --> InFlight : "FetchPendingAsync()"
+    InFlight --> Dispatched : "MarkAsDispatchedAsync (DeleteOnDispatch=false)"
+    InFlight --> [*] : "MarkAsDispatchedAsync (DeleteOnDispatch=true)"
+    InFlight --> Pending : "ReleaseInFlightAsync / ReclaimStaleMessagesAsync"
+    InFlight --> Failed : "MarkAsFailedAsync (isDeadLetter=false)"
+    Failed --> InFlight : "FetchPendingAsync when deliver_at <= UtcNow"
+    InFlight --> DeadLettered : "MarkAsFailedAsync (isDeadLetter=true)"
+    DeadLettered --> [*] : "IDeadLetterRepository.PurgeAsync()"
 ```
 
-- **Zero Duplicate Reading:** Row-level locks (`SKIP LOCKED`) guarantee that no two instances ever read or dispatch the same message concurrently.
-- **Crash Recovery:** If Pod 2 crashes while processing messages, `ReclaimStaleMessagesAsync` will automatically release the stale `InFlight` messages back to `Pending` after `ReclaimTimeout` (default: 5 minutes).
+---
+
+## 6. Core Structural Contracts (`classDiagram`)
+
+```mermaid
+classDiagram
+    class IOutbox {
+        <<interface>>
+        +StoreAsync(message, transaction, ct)
+        +StoreAsync(messages, transaction, ct)
+        +StoreAsync(message, transaction, metadata, deliverAt, ct)
+    }
+    class IOutboxRepository {
+        <<interface>>
+        +InsertAsync(record, transaction, ct)
+        +InsertBatchAsync(records, transaction, ct)
+        +FetchPendingAsync(batchSize, ct)
+        +MarkAsDispatchedAsync(messages, ct)
+        +MarkAsFailedAsync(messages, error, isDeadLetter, ct)
+        +RenewLeaseAsync(messages, leaseExtension, ct)
+        +ReleaseInFlightAsync(messages, deliverAt, ct)
+        +ReclaimStaleMessagesAsync(staleTimeout, ct)
+        +PurgeDispatchedMessagesAsync(cutoff, batchSize, ct)
+    }
+    class IInboxStore {
+        <<interface>>
+        +TryClaimAsync(entry, leaseDuration, transaction, ct)
+        +CompleteAsync(messageId, consumerName, transaction, ct)
+        +ReleaseAsync(messageId, consumerName, transaction, ct)
+        +HasBeenProcessedAsync(messageId, consumerName, ct)
+        +PurgeExpiredEntriesAsync(olderThan, ct)
+    }
+    class IBrokerPublisher {
+        <<interface>>
+        +BrokerSystemName string
+        +PublishRawAsync(message, metadata, context)
+    }
+    class DefaultOutbox
+    class InMemoryOutboxStore
+    class PostgreSqlOutboxRepository
+    class SqliteOutboxRepository
+    class PostgreSqlInboxStore
+    class SqliteInboxStore
+
+    IOutbox <|.. DefaultOutbox
+    IOutbox <|.. InMemoryOutboxStore
+    IOutboxRepository <|.. PostgreSqlOutboxRepository
+    IOutboxRepository <|.. SqliteOutboxRepository
+    IInboxStore <|.. PostgreSqlInboxStore
+    IInboxStore <|.. SqliteInboxStore
+```
+
+---
+
+## 7. Error & Fault Handling Decision Tree (`flowchart TD`)
+
+```mermaid
+flowchart TD
+    Result["DispatchResult from IBrokerPublisher"] --> Eval{"Evaluate State"}
+    Eval -->|"Success = true"| Confirm["MarkAsDispatchedAsync()"]
+    Eval -->|"ShouldRetry = true"| Policy{"RetryPolicy.GetNextDelay(attempt)?"}
+    Policy -->|"TimeSpan returned"| RetryInProc["Wait Delay and Re-invoke Publisher"]
+    Policy -->|"null (Exhausted)"| CheckMax{"retry_count + 1 >= MaxRetryCount?"}
+    CheckMax -->|"false"| MarkFailed["MarkAsFailedAsync(isDeadLetter: false)"]
+    CheckMax -->|"true"| DeadLetter["DefaultErrorSanitizer.Sanitize() -> IDeadLetterRepository + DeadLettered"]
+    Eval -->|"Success = false and ShouldRetry = false"| DeadLetter
+```
+
+---
+
+## 8. Distributed Systems Invariants & Native AOT Boundaries
+
+| Invariant Axis | Transactional Outbox (`IOutbox`) | Two-Phase Idempotent Inbox (`IInboxStore`) |
+|---|---|---|
+| **(a) Preconditions** | Active uncommitted `IOutboxTransactionContext`; registered `[OutboxMessage]` alias & `JsonSerializerContext`; payload `<= MaxPayloadSizeInBytes`. | Non-empty `messageId` & `consumerName`; positive `leaseDuration` and retention period. |
+| **(b) Consistency Boundary** | Atomic ACID persistence in the producer DB (`StoreAsync` in the same DB transaction as domain entities); external broker publish is **`at-least-once`**. | **Effectively-once** consumer execution per `(messageId, consumerName)` inside the Inbox store (`TryClaimAsync` -> `CompleteAsync`). |
+| **(c) Failure Model** | Serialization/size/unregistered-type errors fail fast before commit; broker dispatch uses `DispatchResult` (`Ok`, `FailAndRetry`, `FailFatal` -> `DefaultErrorSanitizer` -> `IDeadLetterRepository`). | `InFlightConflict` prevents concurrent duplicate execution (`409 Conflict` in HTTP `Inbox.AspNetCore`); transient failures invoke `ReleaseAsync` so redelivery retries; poison payloads route to `IInboxDeadLetterStore`. |
+| **(d) Temporal & Lease Semantics** | `DeliverAt` provides delayed visibility (`ADR-025`); in-flight batches are protected by monotonic `FencingToken`, `RenewLeaseAsync`, and `ReclaimStaleMessagesAsync` after `ReclaimTimeout`. | `TryClaimAsync` acquires a bounded `leaseDuration`; expired leases can be reclaimed on crash recovery; `InboxCleanupBackgroundService` purges expired `Completed` rows. |
+| **(e) Safety & Liveness** | **Safety**: Row locking (`SKIP LOCKED` / `READPAST`) + `FencingToken` guard transitions. **Liveness**: `AdaptivePoller`, `IPollerWakeup`, and bounded `OutboxChannel` backpressure prevent starvation and unbounded heap growth. | **Safety**: Atomic DB uniqueness + lease fencing prevent concurrent duplicate side effects. **Liveness**: Bounded lease TTLs and `ReleaseAsync` prevent permanent deadlocks after worker crashes. |
+
+> **Native AOT & Trimming Summary**: Across all **44** packages in `src/`, **26** runtime packages (`net10.0`) set `IsAotCompatible=true` and `EnableTrimAnalyzer=true` (Core Outbox, Standalone Inbox, `Events`, `Mediator`, `OpenTelemetry`, `Aspire`, `Testing`, `Inbox.AspNetCore`, PostgreSQL/MySQL/MariaDB/SQLite stores, and 7 broker publishers); **16** adapter/driver packages (`SqlServer`, `Oracle`, `MongoDb`, `EntityFrameworkCore`, `GooglePubSub`, `Protobuf`, `MessagePack`, `MediatR`, `MassTransit`, `NServiceBus`, `Rebus`, `Brighter`, `Dapr`) explicitly declare `IsAotCompatible=false` due to upstream reflection; and **2** Roslyn tooling packages (`Analyzers`, `SourceGenerators`) target `netstandard2.0`.

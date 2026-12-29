@@ -47,6 +47,5 @@ public class MariaDbOutboxSetupTests
 
         provider.GetRequiredService<IOutboxRepository>().Should().BeOfType<MariaDbOutboxRepository>();
         provider.GetRequiredService<IDeadLetterRepository>().Should().BeOfType<MariaDbDeadLetterRepository>();
-        provider.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<MariaDbIdempotencyRepository>();
     }
 }

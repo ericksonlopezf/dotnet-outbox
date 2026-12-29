@@ -6,7 +6,6 @@ using BenchmarkDotNet.Attributes;
 using Dapper;
 using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Storage.PostgreSql;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -134,7 +133,3 @@ public class H_SqlFetchBenchmarks
         catch { } // Ignore if DB is down during local bench runs
     }
 }
-
-
-
-

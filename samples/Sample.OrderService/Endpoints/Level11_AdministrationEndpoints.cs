@@ -12,16 +12,10 @@ using Microsoft.AspNetCore.Routing;
 #pragma warning disable CA1861 // Prefer static readonly fields over constant array arguments
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 11 — Administration and Monitoring
-/// Demonstrates how to use IOutboxRepository and IDeadLetterRepository
-/// to build administrative panels, health dashboards, and DLQ management.
-/// </summary>
 public static class Level11_AdministrationEndpoints
 {
     public static void MapLevel11Administration(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 11a: Monitor Outbox Queue ────────────────────────────
         // IOutboxRepository provides GetPendingCountAsync() which is very fast
         // (usually does an approximate count or COUNT(*) on a covering index).
         // It's the same method used by the OutboxHealthCheck.
@@ -41,7 +35,6 @@ public static class Level11_AdministrationEndpoints
         .WithSummary("Level 11a - Monitor pending messages count (IOutboxRepository)")
         .WithTags("Level 11 — Administration");
 
-        // ─── Endpoint 11b: View Dead Letter Queue (DLQ) ────────────────────
         // IDeadLetterRepository allows paginated querying of messages that failed fatally
         // or exhausted their retry policies.
         app.MapGet("/api/level11/dlq", async (
@@ -66,7 +59,6 @@ public static class Level11_AdministrationEndpoints
         .WithSummary("Level 11b - View Dead Letter Queue (IDeadLetterRepository)")
         .WithTags("Level 11 — Administration");
 
-        // ─── Endpoint 11c: Delete from DLQ ─────────────────────────────────
         // IDeadLetterRepository allows deleting specific messages from the DLQ
         // after they have been manually inspected or re-processed out-of-band.
         app.MapDelete("/api/level11/dlq/{id:guid}", async (
@@ -84,10 +76,8 @@ public static class Level11_AdministrationEndpoints
         .WithSummary("Level 11c - Delete message from Dead Letter Queue")
         .WithTags("Level 11 — Administration");
 
-        // ─── Endpoint 11d: GetMessageAsync — single message lookup ──────────
         // IOutboxRepository.GetMessageAsync(id, ct) retrieves a single outbox message
-        // by its ID regardless of state. This is a Default Interface Method (DIM):
-        // it throws NotSupportedException unless the storage engine overrides it.
+        // by its ID regardless of state. Every v4.0.0 storage provider explicitly implements it.
         //
         // The overload GetMessageAsync(id, createdAtHint, ct) adds a partition pruning
         // hint for range-partitioned table deployments (e.g., PostgreSQL PARTITION BY RANGE).
@@ -137,7 +127,6 @@ public static class Level11_AdministrationEndpoints
         .WithSummary("Level 11d - GetMessageAsync(id) / GetMessageAsync(id, createdAtHint): single message lookup")
         .WithTags("Level 11 — Administration");
 
-        // ─── Endpoint 11e: PurgeDispatchedMessagesAsync — manual retention ──
         // IOutboxRepository.PurgeDispatchedMessagesAsync(cutoff, batchSize, ct)
         // deletes dispatched messages older than 'cutoff' in batches.
         // Only relevant when OutboxRuntimeOptions.DeleteOnDispatch = false (soft-delete mode).
@@ -185,7 +174,6 @@ public static class Level11_AdministrationEndpoints
         .WithSummary("Level 11e - PurgeDispatchedMessagesAsync(): manual retention control (soft-delete mode)")
         .WithTags("Level 11 — Administration");
 
-        // ─── Endpoint 11f: ReclaimStaleMessagesAsync — crash recovery ──────────
         // IOutboxRepository.ReclaimStaleMessagesAsync(staleTimeout, ct) is the
         // crash recovery mechanism of the outbox dispatcher.
         //
@@ -307,7 +295,6 @@ public static class Level11_AdministrationEndpoints
         .WithSummary("Level 11g - IDeadLetterRepository: PurgeAsync, IsFirstPartyImplementation, DeadLetterMessage.FromOutboxMessage")
         .WithTags("Level 11 — Administration");
 
-        // ─── Endpoint 11h: OutboxMessage — optional fields reference ────────────
         // OutboxMessage has two optional fields that are not part of the primary
         // store/dispatch hot path but are critical for multi-tenancy and extensibility:
         //   TenantId — set via WithTenantId() on the builder (Level 2b)

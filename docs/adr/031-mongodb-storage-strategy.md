@@ -36,7 +36,7 @@ We introduce `EricksonLopez.Outbox.Storage.MongoDb` as a dedicated storage provi
 
 ### Positive
 - Full functional parity for MongoDB users in enterprise microservices.
-- Seamless transactional atomicity when mutating MongoDB collections and saving outbox records.
+- Multi-document transactional atomicity when mutating MongoDB collections and saving outbox records.
 - Zero impact on core library size or performance.
 
 ### Negative

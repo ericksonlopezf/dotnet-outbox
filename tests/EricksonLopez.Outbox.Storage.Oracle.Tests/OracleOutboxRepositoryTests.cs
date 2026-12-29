@@ -140,7 +140,8 @@ public class OracleOutboxRepositoryTests : IAsyncLifetime
             CorrelationId = correlationId ?? msg.CorrelationId,
             CausationId = causationId ?? msg.CausationId,
             Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
-            Headers = System.Text.Encoding.UTF8.GetBytes("{}")
+            Headers = System.Text.Encoding.UTF8.GetBytes("{}"),
+            FencingToken = 0
         };
     }
 
@@ -310,6 +311,55 @@ public class OracleOutboxRepositoryTests : IAsyncLifetime
 
         staleState.Should().Be(0);
         freshState.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ReclaimStaleMessagesAsync_WhenRetryLimitExceeded_Should_DeadLetter_And_Set_Clob_Error()
+    {
+        var customOptions = new OutboxRuntimeOptions
+        {
+            SchemaName = string.Empty,
+            TableName = "messages",
+            MaxRetryCount = 3
+        };
+        var sut = CreateSut(customOptions);
+
+        var poisonMsg = CreateMessage(state: 1, retryCount: 2);
+        var normalMsg = CreateMessage(state: 1, retryCount: 1);
+
+        await using var connection = new OracleConnection(_fixture.Container.GetConnectionString());
+        await connection.OpenAsync();
+
+        await connection.ExecuteAsync(
+            "INSERT INTO \"messages\" (id, type, payload, headers_json, created_at, updated_at, state, retry_count) VALUES (:Id, :MessageType, :P, :H, :CreatedAt, CURRENT_TIMESTAMP - INTERVAL '2' HOUR, :State, :RetryCount)",
+            new { Id = poisonMsg.Id.ToByteArray(), poisonMsg.MessageType, P = Array.Empty<byte>(), H = Array.Empty<byte>(), CreatedAt = poisonMsg.CreatedAt, State = (int)poisonMsg.Status, poisonMsg.RetryCount });
+
+        await connection.ExecuteAsync(
+            "INSERT INTO \"messages\" (id, type, payload, headers_json, created_at, updated_at, state, retry_count) VALUES (:Id, :MessageType, :P, :H, :CreatedAt, CURRENT_TIMESTAMP - INTERVAL '2' HOUR, :State, :RetryCount)",
+            new { Id = normalMsg.Id.ToByteArray(), normalMsg.MessageType, P = Array.Empty<byte>(), H = Array.Empty<byte>(), CreatedAt = normalMsg.CreatedAt, State = (int)normalMsg.Status, normalMsg.RetryCount });
+
+        var reclaimedCount = await sut.ReclaimStaleMessagesAsync(TimeSpan.FromHours(1));
+
+        reclaimedCount.Should().Be(2);
+
+        var poison = await connection.QuerySingleAsync<(int state, int retry_count, string error)>(
+            "SELECT state, retry_count, error FROM \"messages\" WHERE id = :Id",
+            new { Id = poisonMsg.Id.ToByteArray() });
+
+        poison.state.Should().Be(4, "Poison message reaching MaxRetryCount must be DeadLettered (4)");
+        poison.retry_count.Should().Be(3);
+        poison.error.Should().Contain("Dead-lettered: Maximum retry limit exceeded during lease reclamation (poison message).");
+
+        var normal = await connection.QuerySingleAsync<(int state, int retry_count, string error)>(
+            "SELECT state, retry_count, error FROM \"messages\" WHERE id = :Id",
+            new { Id = normalMsg.Id.ToByteArray() });
+
+        normal.state.Should().Be(0, "Message within retry limit must revert to Pending (0)");
+        normal.retry_count.Should().Be(2);
+        normal.error.Should().BeNull();
+
+        var fetched = await sut.FetchPendingAsync(10);
+        fetched.Should().NotContain(m => m.Id == poisonMsg.Id);
     }
 
     [Theory]

@@ -10,7 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="coverlet.collector">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Logging" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
@@ -26,6 +29,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Testing\EricksonLopez.Outbox.Testing.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.PostgreSql\EricksonLopez.Outbox.Storage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.SqlServer\EricksonLopez.Outbox.Storage.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.RedisStreams\EricksonLopez.Outbox.Brokers.RedisStreams.csproj" />

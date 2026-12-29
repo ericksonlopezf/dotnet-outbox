@@ -1,0 +1,18 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>In-memory test doubles, fake repositories, fake broker publishers, and fluent assertions for testing EricksonLopez.Outbox consumers and producers without infrastructure dependencies.</Description>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageTags>$(CommonPackageTags);outbox;testing;fakes;in-memory;assertions;native-aot</PackageTags>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
+    <ProjectReference Include="..\EricksonLopez.Outbox.Abstractions\EricksonLopez.Outbox.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

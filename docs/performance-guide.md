@@ -17,9 +17,10 @@ By default, the dispatcher uses Adaptive Polling. It sleeps when there are no me
 **Solution:** PostgreSQL natively supports pub/sub notifications:
 
 ```csharp
-builder.Services.AddOutboxDispatcher(options =>
+builder.Services.AddOutbox(options =>
 {
-    options.UsePostgresNotifications = true;
+    options.UsePostgreSql("Host=localhost;Database=outbox;Username=postgres");
+    options.UsePostgreSqlNotifications();
 });
 ```
 

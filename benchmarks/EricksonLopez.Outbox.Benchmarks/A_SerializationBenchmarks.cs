@@ -27,19 +27,12 @@ public class A_SerializationBenchmarks
         _buffer = new ArrayBufferWriter<byte>(PayloadSize + 1024);
     }
 
-    /// <summary>
-    /// Baseline: Serialize() allocates a new byte[] on every call.
-    /// </summary>
     [Benchmark(Baseline = true)]
     public ReadOnlyMemory<byte> EricksonLopezOutbox_Serialize_Allocating()
     {
         return _serializer.Serialize(_event);
     }
 
-    /// <summary>
-    /// Optimized path: Serialize() writes directly to a reusable <c>IBufferWriter&lt;byte&gt;</c>.
-    /// Zero intermediate byte[] allocation.
-    /// </summary>
     [Benchmark]
     public void EricksonLopezOutbox_Serialize_BufferWriter()
     {
@@ -47,4 +40,3 @@ public class A_SerializationBenchmarks
         _serializer.Serialize(_event, _buffer);
     }
 }
-

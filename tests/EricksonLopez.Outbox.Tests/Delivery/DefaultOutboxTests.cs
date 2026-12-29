@@ -78,7 +78,7 @@ public class DefaultOutboxTests
     }
 
     [Fact]
-    public async Task StoreAsync_WhenDeliverAtIsExactlyAtMaxMessageAgeDeadline_Succeeds()
+    public async Task StoreAsync_WhenDeliverAtRespectsGraceBufferBeforeMaxMessageAge_SucceedsAndRejectsInsideGraceZone()
     {
         var fixedTime = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var fakeTime = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(fixedTime);
@@ -87,14 +87,14 @@ public class DefaultOutboxTests
 
         var msg = new TestMessage { Data = "Hello" };
         var metadata = new OutboxMessageMetadata(correlationId: null, causationId: null, messageType: null);
-        var exactDeadline = fixedTime.Add(options.Value.MaxMessageAge);
+        // FW-006: MaxMessageAge (30d > 2h) subtracts a 1-hour polling grace buffer, rejecting >= deadline.
+        var effectiveDeadline = fixedTime.Add(options.Value.MaxMessageAge - TimeSpan.FromHours(1));
 
-        var action = () => outbox.StoreAsync(msg, _transaction, metadata, deliverAt: exactDeadline).AsTask();
-        await action.Should().NotThrowAsync();
+        var safeAction = () => outbox.StoreAsync(msg, _transaction, metadata, deliverAt: effectiveDeadline.AddTicks(-1)).AsTask();
+        await safeAction.Should().NotThrowAsync();
 
-        var overDeadline = exactDeadline.AddTicks(1);
-        var overAction = () => outbox.StoreAsync(msg, _transaction, metadata, deliverAt: overDeadline).AsTask();
-        await overAction.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        var exactBoundaryAction = () => outbox.StoreAsync(msg, _transaction, metadata, deliverAt: effectiveDeadline).AsTask();
+        await exactBoundaryAction.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -422,12 +422,6 @@ public class DefaultOutboxTests
         public DateTimeOffset OccurredOn { get; set; }
     }
 
-    /// <summary>
-    /// Deterministic fake serializer for DefaultOutbox unit tests.
-    /// Always produces [1, 2, 3] bytes so Payload.Length == 3 assertions hold.
-    /// NSubstitute cannot mock generic default interface methods (Serialize&lt;T&gt;),
-    /// so a concrete fake is required.
-    /// </summary>
     private sealed class FakeSerializer : IOutboxSerializer
     {
         private static readonly byte[] Bytes = [1, 2, 3];
@@ -656,8 +650,6 @@ public class DefaultOutboxTests
         await _repo.Received(1).InsertAsync(Arg.Any<OutboxMessage>(), _transaction, Arg.Any<CancellationToken>());
     }
 
-    // --- P1-B FIX: deliver_at Dead Zone validation tests ---
-
     [Fact]
     public async Task StoreAsync_Should_Succeed_When_DeliverAt_Is_Within_MaxMessageAge()
     {
@@ -835,12 +827,14 @@ public class DefaultOutboxTests
     }
 
     [Fact]
-    public async Task StoreAsync_Should_Succeed_When_DeliverAt_Is_At_Deadline()
+    public async Task StoreAsync_Should_Succeed_When_DeliverAt_Is_JustBefore_GraceDeadline()
     {
+        var fixedTime = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var fakeTime = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(fixedTime);
         var maxAge = TimeSpan.FromDays(5);
         var options = Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions { MaxMessageAge = maxAge });
-        var outbox = new DefaultOutbox(_repo, _serializer, _resolver, options, new EricksonLopez.Outbox.Diagnostics.OutboxMetrics());
-        var deliverAt = DateTimeOffset.UtcNow.Add(maxAge).AddMilliseconds(-100);
+        var outbox = new DefaultOutbox(_repo, _serializer, _resolver, options, new EricksonLopez.Outbox.Diagnostics.OutboxMetrics(), fakeTime);
+        var deliverAt = fixedTime.Add(maxAge - TimeSpan.FromHours(1)).AddMilliseconds(-100);
 
         await outbox
             .Publish(new TestMessage())
@@ -896,7 +890,7 @@ public class DefaultOutboxTests
         await outbox.StoreAsync(new TestMessage1(), _transaction);
 
         var act = () => firstWriter!.Capacity;
-        act.Should().Throw<NullReferenceException>("oversized buffer must have been disposed and cleared");
+        act.Should().Throw<ObjectDisposedException>("oversized buffer must have been disposed and cleared");
 
         secondWriter.Should().NotBeNull();
         secondWriter.Should().NotBeSameAs(firstWriter);
@@ -1091,6 +1085,65 @@ public class DefaultOutboxTests
                span[1].MessageType == "TestAlias" &&
                span[0].Payload.Length == 3 &&
                span[1].Payload.Length == 3;
+    }
+
+    [Fact]
+    public async Task StoreAsync_WhenSerializerReentersSynchronously_IsolatesPayloadBuffersWithoutCorruption()
+    {
+        var stored = new List<OutboxMessage>();
+        var repo = Substitute.For<IOutboxRepository>();
+        repo.InsertAsync(Arg.Do<OutboxMessage>(m => stored.Add(m)), Arg.Any<IOutboxTransactionContext>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
+
+        DefaultOutbox? outbox = null;
+        var reentrantSerializer = new ReentrantTestSerializer(() => outbox!, _transaction);
+        var options = Options.Create(new OutboxRuntimeOptions());
+        using var metrics = new EricksonLopez.Outbox.Diagnostics.OutboxMetrics();
+        outbox = new DefaultOutbox(repo, reentrantSerializer, _resolver, options, metrics);
+
+        await outbox.StoreAsync(new TestMessage { Data = "OUTER" }, _transaction);
+
+        stored.Should().HaveCount(2);
+        System.Text.Encoding.UTF8.GetString(stored[0].Payload.Span).Should().Be("INNER");
+        System.Text.Encoding.UTF8.GetString(stored[1].Payload.Span).Should().Be("OUTER");
+    }
+
+    private sealed class ReentrantTestSerializer(Func<DefaultOutbox> outboxAccessor, IOutboxTransactionContext tx) : IOutboxSerializer
+    {
+        private bool _inNestedCall;
+
+        public ReadOnlyMemory<byte> Serialize<TMessage>(TMessage message) => ReadOnlyMemory<byte>.Empty;
+
+        public void Serialize<TMessage>(TMessage message, IBufferWriter<byte> buffer)
+        {
+            var text = (message as TestMessage)?.Data ?? string.Empty;
+            var firstHalf = System.Text.Encoding.UTF8.GetBytes(text[..2]);
+            var rest = System.Text.Encoding.UTF8.GetBytes(text[2..]);
+
+            var s1 = buffer.GetSpan(firstHalf.Length);
+            firstHalf.CopyTo(s1);
+            buffer.Advance(firstHalf.Length);
+
+            if (!_inNestedCall && text == "OUTER")
+            {
+                _inNestedCall = true;
+                try
+                {
+                    var metadata = new OutboxMessageMetadata("c-in", "cause-in", "InnerAlias", new[] { new MetadataEntry("h", "v") });
+                    outboxAccessor().StoreAsync(new TestMessage { Data = "INNER" }, tx, metadata, null).GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    _inNestedCall = false;
+                }
+            }
+
+            var s2 = buffer.GetSpan(rest.Length);
+            rest.CopyTo(s2);
+            buffer.Advance(rest.Length);
+        }
+
+        public TMessage Deserialize<TMessage>(ReadOnlySpan<byte> data) => default!;
     }
 }
 

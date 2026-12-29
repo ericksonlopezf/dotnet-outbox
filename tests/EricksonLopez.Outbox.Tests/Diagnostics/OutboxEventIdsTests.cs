@@ -52,6 +52,8 @@ public class OutboxEventIdsTests
         OutboxEventIds.CircuitBreakerTripped.Id.Should().Be(10107);
         OutboxEventIds.CircuitBreakerReset.Id.Should().Be(10108);
         OutboxEventIds.CircuitBreakerHalfOpen.Id.Should().Be(10109);
+        OutboxEventIds.ThirdPartyDeadLetterRepositoryRegistered.Id.Should().Be(10112);
+        OutboxEventIds.DispatcherConsumerStopped.Id.Should().Be(10113);
 
         OutboxEventIds.PollerStarted.Id.Should().Be(10200);
         OutboxEventIds.PollerStopped.Id.Should().Be(10201);
@@ -62,5 +64,13 @@ public class OutboxEventIdsTests
         OutboxEventIds.InboxCleanupPurged.Id.Should().Be(10301);
         OutboxEventIds.InboxCleanupError.Id.Should().Be(10302);
         OutboxEventIds.InboxDuplicateDetected.Id.Should().Be(10303);
+
+        var fields = typeof(OutboxEventIds).GetFields(BindingFlags.Public | BindingFlags.Static);
+        var ids = new System.Collections.Generic.HashSet<int>();
+        foreach (var field in fields)
+        {
+            var eventId = (EventId)field.GetValue(null)!;
+            ids.Add(eventId.Id).Should().BeTrue($"EventId {eventId.Id} ({field.Name}) must not collide with any other EventId");
+        }
     }
 }

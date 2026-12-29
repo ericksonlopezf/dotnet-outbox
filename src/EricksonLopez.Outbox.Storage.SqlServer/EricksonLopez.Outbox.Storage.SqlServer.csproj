@@ -2,10 +2,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>SQL Server storage provider for EricksonLopez.Outbox. Enables reliable, high-performance, Zero-Reflection, NativeAOT-ready outbox pattern implementation using Microsoft SQL Server.</Description>
-    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;sqlserver;mssql;persistence;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <Description>SQL Server storage provider for EricksonLopez.Outbox (uses Microsoft.Data.SqlClient).</Description>
+    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;sqlserver;mssql;persistence</PackageTags>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <!-- EX-AOT-PARTIAL: Microsoft.Data.SqlClient relies on reflection/dynamic loading for SNI and SQL types; AOT is not supported -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
   </PropertyGroup>
 
   <ItemGroup>

@@ -2,7 +2,6 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
-using EricksonLopez.Result;
 
 namespace EricksonLopez.Outbox;
 
@@ -10,7 +9,7 @@ namespace EricksonLopez.Outbox;
 /// Represents the result of a single message dispatch attempt through an <see cref="IBrokerPublisher"/>.
 /// </summary>
 /// <remarks>
-/// <para><b>Valid state combinations:</b></para>
+/// <para>Valid state combinations:</para>
 /// <list type="table">
 ///   <listheader><term>Success</term><term>ShouldRetry</term><term>Meaning</term></listheader>
 ///   <item><term>true</term><term>false</term><term>Published successfully.</term></item>
@@ -18,9 +17,10 @@ namespace EricksonLopez.Outbox;
 ///   <item><term>false</term><term>false</term><term>Fatal failure — dead-letter the message, do not retry.</term></item>
 /// </list>
 /// <para>
-/// <b>IBrokerPublisher contract guidance:</b><br/>
-/// Return <see cref="FailAndRetry(Exception)"/> for <b>recoverable</b> errors (network timeout, broker unavailable, rate-limited).<br/>
-/// Return <see cref="FailFatal(Exception)"/> for <b>unrecoverable</b> errors (serialization failure, schema mismatch, message too large for broker).
+/// <see cref="IBrokerPublisher"/> contract guidance: return <see cref="FailAndRetry(Exception)"/> for recoverable errors
+/// (network timeout, broker unavailable, rate-limited) and <see cref="FailFatal(Exception)"/> for unrecoverable errors
+/// (serialization failure, schema mismatch, message too large for broker). A <see langword="default"/> instance is invalid
+/// (<c>Success = false</c>, <c>ShouldRetry = false</c>, <c>Error = null</c>) and will throw in <see cref="ThrowIfInvalid"/>.
 /// </para>
 /// </remarks>
 /// <param name="Success">Indicates whether the message was successfully dispatched.</param>
@@ -48,6 +48,7 @@ public readonly record struct DispatchResult(
     /// </remarks>
     /// <param name="ex">The exception representing the transient failure.</param>
     /// <returns>A <see cref="DispatchResult"/> representing a transient failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="ex"/> is <see langword="null"/>.</exception>
     public static DispatchResult FailAndRetry(Exception ex)
     {
         ArgumentNullException.ThrowIfNull(ex);
@@ -60,6 +61,7 @@ public readonly record struct DispatchResult(
     /// <param name="ex">The exception representing the transient failure.</param>
     /// <param name="incrementRetryCount">Indicates whether to increment the message's retry counter.</param>
     /// <returns>A <see cref="DispatchResult"/> representing a transient failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="ex"/> is <see langword="null"/>.</exception>
     public static DispatchResult FailAndRetry(Exception ex, bool incrementRetryCount)
     {
         ArgumentNullException.ThrowIfNull(ex);
@@ -74,6 +76,7 @@ public readonly record struct DispatchResult(
     /// </remarks>
     /// <param name="ex">The exception representing the fatal failure.</param>
     /// <returns>A <see cref="DispatchResult"/> representing a fatal failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="ex"/> is <see langword="null"/>.</exception>
     public static DispatchResult FailFatal(Exception ex)
     {
         ArgumentNullException.ThrowIfNull(ex);
@@ -87,6 +90,7 @@ public readonly record struct DispatchResult(
     /// <param name="retryCount">The current retry count of the message.</param>
     /// <param name="reason">The string message explaining the fatal failure.</param>
     /// <returns>A <see cref="DispatchResult"/> representing a fatal failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="reason"/> is <see langword="null"/>.</exception>
     public static DispatchResult FailFatal(Guid messageId, int retryCount, string reason)
     {
         ArgumentNullException.ThrowIfNull(reason);
@@ -98,6 +102,7 @@ public readonly record struct DispatchResult(
     /// </summary>
     /// <param name="reason">The reason for the fatal failure.</param>
     /// <returns>A <see cref="DispatchResult"/> representing a fatal failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="reason"/> is <see langword="null"/>.</exception>
     public static DispatchResult FailFatal(string reason) =>
         FailFatal(Guid.Empty, 0, reason);
 
@@ -105,7 +110,8 @@ public readonly record struct DispatchResult(
     /// Validates the state of the dispatch result and throws an exception if the state is logically invalid.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the result is in an incoherent state, such as <c>Success=true</c> and <c>ShouldRetry=true</c>.
+    /// The result is in an inconsistent state (<c>Success</c> and <c>ShouldRetry</c> are both <see langword="true"/>,
+    /// or <c>Success</c> is <see langword="false"/> while <c>Error</c> is <see langword="null"/>).
     /// </exception>
     public void ThrowIfInvalid()
     {

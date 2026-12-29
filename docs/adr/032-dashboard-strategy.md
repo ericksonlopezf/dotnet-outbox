@@ -28,7 +28,7 @@ Operational visibility is crucial for enterprise messaging systems. Competitors 
 
 ### Positive
 - Zero UI bloat or security vulnerabilities in production core packages.
-- Seamless integration with enterprise monitoring stacks (Grafana/Datadog).
+- Direct compatibility with Prometheus, Grafana, and Datadog collectors.
 
 ### Negative
 - Developers wanting an out-of-the-box local web page for dev environments utilize OTel dashboards or community dashboard templates.

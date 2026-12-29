@@ -73,7 +73,8 @@ public class SqlServerOutboxRepositoryTests : IAsyncLifetime
             CorrelationId = correlationId ?? msg.CorrelationId,
             CausationId = causationId ?? msg.CausationId,
             Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
-            Headers = System.Text.Encoding.UTF8.GetBytes("{}")
+            Headers = System.Text.Encoding.UTF8.GetBytes("{}"),
+            FencingToken = 0
         };
     }
 
@@ -532,7 +533,7 @@ public class SqlServerOutboxRepositoryTests : IAsyncLifetime
 
         var reader = new OutboxMessageDataReader(records);
 
-        reader.FieldCount.Should().Be(10);
+        reader.FieldCount.Should().Be(11);
         reader.RecordsAffected.Should().Be(-1);
         reader.GetOrdinal("unknown").Should().Be(-1);
 
@@ -569,7 +570,8 @@ public class SqlServerOutboxRepositoryTests : IAsyncLifetime
         reader.GetName(7).Should().Be("created_at");
         reader.GetName(8).Should().Be("updated_at");
         reader.GetName(9).Should().Be("deliver_at");
-        Action actGetName = () => reader.GetName(10);
+        reader.GetName(10).Should().Be("fencing_token");
+        Action actGetName = () => reader.GetName(11);
         actGetName.Should().Throw<ArgumentOutOfRangeException>();
 
         // Covering GetOrdinal switch
@@ -583,8 +585,9 @@ public class SqlServerOutboxRepositoryTests : IAsyncLifetime
         reader.GetOrdinal("created_at").Should().Be(7);
         reader.GetOrdinal("updated_at").Should().Be(8);
         reader.GetOrdinal("deliver_at").Should().Be(9);
+        reader.GetOrdinal("fencing_token").Should().Be(10);
 
-        Action actGetValue = () => reader.GetValue(10);
+        Action actGetValue = () => reader.GetValue(11);
         actGetValue.Should().Throw<ArgumentOutOfRangeException>();
 
         reader.GetValue(0).Should().Be(msg.Id);
@@ -597,6 +600,7 @@ public class SqlServerOutboxRepositoryTests : IAsyncLifetime
         reader.GetValue(7).Should().Be(msg.CreatedAt);
         reader.GetValue(8).Should().Be(msg.CreatedAt);
         reader.GetValue(9).Should().Be(msg.DeliverAt);
+        reader.GetValue(10).Should().Be(msg.FencingToken);
 
         reader[0].Should().Be(msg.Id);
         reader["id"].Should().Be(msg.Id);
@@ -621,5 +625,76 @@ public class SqlServerOutboxRepositoryTests : IAsyncLifetime
         Action actInt64 = () => reader.GetInt64(0); actInt64.Should().Throw<InvalidCastException>();
 
         reader.GetString(1).Should().Be(msg.MessageType);
+    }
+
+    [Fact]
+    public void Constructor_NonGuidKubernetesPodInstanceId_CreatesDeterministicInstanceGuidWithoutThrowing()
+    {
+        var podOpts = new OutboxRuntimeOptions
+        {
+            SchemaName = "outbox",
+            TableName = "outbox_messages",
+            InstanceId = "orders-api-deployment-7f8b9c4d-xk2p9"
+        };
+
+        Action act = () => { _ = new SqlServerOutboxRepository(() => new SqlConnection(), Options.Create(podOpts)); };
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public async Task InsertAsync_WhenSqlTransactionIsNull_ThrowsInvalidOperationException()
+    {
+        var sut = CreateSut();
+        await using var conn = new SqlConnection(_fixture.Container.GetConnectionString());
+        var nullTxCtx = Substitute.For<IOutboxTransactionContext>();
+        nullTxCtx.Connection.Returns(conn);
+        nullTxCtx.Transaction.Returns((object)null!);
+
+        Func<Task> act = async () => await sut.InsertAsync(CreateMessage(), nullTxCtx);
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*Active SqlTransaction is required*");
+    }
+
+    [Fact]
+    public async Task MarkAsDispatchedAsync_MultipleMessagesInBatch_AndDeleteOnDispatchFalse_SucceedsWithoutTvpDuplicateKeyError()
+    {
+        var softDeleteOpts = new OutboxRuntimeOptions
+        {
+            SchemaName = "outbox",
+            TableName = _options.TableName,
+            InstanceId = "pod-sqlserver-worker-01",
+            DeleteOnDispatch = false
+        };
+        var sut = CreateSut(softDeleteOpts);
+
+        var msg1 = CreateMessage();
+        var msg2 = CreateMessage();
+        var msg3 = CreateMessage();
+
+        await using (var connection = new SqlConnection(_fixture.Container.GetConnectionString()))
+        {
+            await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            await sut.InsertBatchAsync(new[] { msg1, msg2, msg3 }, new DbTransactionContext(tx));
+            await tx.CommitAsync();
+        }
+
+        var claimed = await sut.FetchPendingAsync(10);
+        claimed.Should().HaveCount(3);
+
+        // Multi-message TVP batch must not throw SqlException 2627!
+        await sut.MarkAsDispatchedAsync(claimed);
+
+        var persisted1 = await sut.GetMessageAsync(msg1.Id);
+        persisted1.Should().NotBeNull();
+        persisted1!.Status.Should().Be(OutboxMessageStatus.Dispatched);
+        persisted1.ProcessedAt.Should().NotBeNull();
+
+        var persisted2 = await sut.GetMessageAsync(msg2.Id, msg2.CreatedAt);
+        persisted2.Should().NotBeNull();
+        persisted2!.Status.Should().Be(OutboxMessageStatus.Dispatched);
+
+        var missing = await sut.GetMessageAsync(Guid.NewGuid());
+        missing.Should().BeNull();
     }
 }

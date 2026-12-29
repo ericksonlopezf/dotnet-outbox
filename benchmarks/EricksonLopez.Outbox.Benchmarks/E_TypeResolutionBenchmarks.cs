@@ -37,4 +37,3 @@ public class E_TypeResolutionBenchmarks
         return type?.Name;
     }
 }
-

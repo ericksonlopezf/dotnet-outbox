@@ -66,7 +66,7 @@ namespace TestNamespace
 
         var extCode = runResult.GeneratedTrees.FirstOrDefault(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal))?.GetText().ToString();
         extCode.Should().NotBeNull();
-        extCode!.Contains("builder[\"test.alias\"] = typeof(TestNamespace.TestMessage);").Should().BeTrue();
+        extCode!.Contains("builder[\"test.alias\"] = typeof(global::TestNamespace.TestMessage);").Should().BeTrue();
 
         var jsonCtxCode = runResult.GeneratedTrees.FirstOrDefault(t => t.FilePath.EndsWith("OutboxJsonContext.g.cs", StringComparison.Ordinal))?.GetText().ToString();
         jsonCtxCode.Should().NotBeNull();
@@ -232,7 +232,7 @@ namespace TestNamespace
 
         var extCode = runResult.GeneratedTrees.First(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal)).GetText().ToString();
         extCode.Should().Contain("return new string[] { \"order.created\", \"order.cancelled\" };");
-        extCode.Should().Contain("return new global::System.Type[] { typeof(TestNamespace.OrderCreated), typeof(TestNamespace.OrderCancelled) };");
+        extCode.Should().Contain("return new global::System.Type[] { typeof(global::TestNamespace.OrderCreated), typeof(global::TestNamespace.OrderCancelled) };");
     }
 
     [Fact]
@@ -263,7 +263,8 @@ namespace TestNamespace
         var runResult = driver.GetRunResult();
         var extCode = runResult.GeneratedTrees.FirstOrDefault(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal))?.GetText().ToString();
         extCode.Should().NotBeNull();
-        extCode!.Contains("builder[\"nested.alias\"] = typeof(TestNamespace.OuterClass+NestedMessage);").Should().BeTrue();
+        extCode!.Contains("builder[\"nested.alias\"] = typeof(global::TestNamespace.OuterClass.NestedMessage);").Should().BeTrue();
+        extCode.Contains("case \"TestNamespace.OuterClass+NestedMessage\": alias = \"nested.alias\"; return true;").Should().BeTrue();
     }
 
     [Fact]
@@ -291,7 +292,7 @@ namespace TestNamespace
         var runResult = driver.GetRunResult();
         var extCode = runResult.GeneratedTrees.FirstOrDefault(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal))?.GetText().ToString();
         extCode.Should().NotBeNull();
-        extCode!.Contains("builder[\"MessageWithDefaultAlias\"] = typeof(TestNamespace.MessageWithDefaultAlias);").Should().BeTrue();
+        extCode!.Contains("builder[\"MessageWithDefaultAlias\"] = typeof(global::TestNamespace.MessageWithDefaultAlias);").Should().BeTrue();
     }
 
     [Fact]
@@ -370,7 +371,7 @@ namespace TestNamespace
         var runResult = driver.GetRunResult();
         var extCode = runResult.GeneratedTrees.FirstOrDefault(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal))?.GetText().ToString();
         extCode.Should().NotBeNull();
-        extCode!.Contains("builder[\"MessageWithNullArgAlias\"] = typeof(TestNamespace.MessageWithNullArgAlias);").Should().BeTrue();
+        extCode!.Contains("builder[\"MessageWithNullArgAlias\"] = typeof(global::TestNamespace.MessageWithNullArgAlias);").Should().BeTrue();
     }
 
     [Fact]
@@ -404,7 +405,8 @@ namespace TestNamespace
         var runResult = driver.GetRunResult();
         var extCode = runResult.GeneratedTrees.FirstOrDefault(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal))?.GetText().ToString();
         extCode.Should().NotBeNull();
-        extCode!.Contains("builder[\"deep.nested\"] = typeof(TestNamespace.OuterClass+MiddleClass+InnerMessage);").Should().BeTrue();
+        extCode!.Contains("builder[\"deep.nested\"] = typeof(global::TestNamespace.OuterClass.MiddleClass.InnerMessage);").Should().BeTrue();
+        extCode.Contains("case \"TestNamespace.OuterClass+MiddleClass+InnerMessage\": alias = \"deep.nested\"; return true;").Should().BeTrue();
     }
 
     [Fact]
@@ -551,11 +553,11 @@ namespace TestNamespace
         extCode.Should().Contain("using System.Text.Json.Serialization;");
         extCode.Should().Contain("using EricksonLopez.Outbox.Serialization;");
         extCode.Should().Contain("namespace EricksonLopez.Outbox.Generated;");
-        extCode.Should().Contain("public sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver");
+        extCode.Should().Contain("internal sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver");
         extCode.Should().Contain("private static readonly IReadOnlyDictionary<string, Type> _mappings;");
         extCode.Should().Contain("static GeneratedMessageTypeResolver()");
         extCode.Should().Contain("var builder = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);");
-        extCode.Should().Contain("builder[\"test.alias\"] = typeof(TestNamespace.TestMessage);");
+        extCode.Should().Contain("builder[\"test.alias\"] = typeof(global::TestNamespace.TestMessage);");
         extCode.Should().Contain("_mappings = builder.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);");
         extCode.Should().Contain("public Type? Resolve(string alias)");
         extCode.Should().Contain("if (_mappings.TryGetValue(alias, out var type)) return type;");
@@ -571,13 +573,13 @@ namespace TestNamespace
         extCode.Should().Contain("if (TryGetAlias(messageType, out var alias)) return alias!;");
         extCode.Should().Contain("throw new InvalidOperationException($\"Type '{messageType.FullName}' is not registered.\");");
         extCode.Should().Contain("public IReadOnlyDictionary<string, Type> GetAllMappings() => _mappings;");
-        extCode.Should().Contain("public static partial class OutboxRegistrationExtensions");
+        extCode.Should().Contain("internal static partial class OutboxRegistrationExtensions");
         extCode.Should().Contain("UseGeneratedTypes(");
         extCode.Should().Contain("options.Configure(services => services.TryAddSingleton<IOutboxMessageTypeResolver, GeneratedMessageTypeResolver>());");
         extCode.Should().Contain("public static global::System.Collections.Generic.IReadOnlyList<string> GetRegisteredAliases()");
         extCode.Should().Contain("return new string[] { \"test.alias\" };");
         extCode.Should().Contain("public static global::System.Collections.Generic.IReadOnlyList<global::System.Type> GetRegisteredTypes()");
-        extCode.Should().Contain("return new global::System.Type[] { typeof(TestNamespace.TestMessage) };");
+        extCode.Should().Contain("return new global::System.Type[] { typeof(global::TestNamespace.TestMessage) };");
         extCode.Should().Contain("public static void ValidateJsonSerializerContext(");
         extCode.Should().Contain("global::System.ArgumentNullException.ThrowIfNull(jsonContext);");
         extCode.Should().Contain("var missingTypes = new global::System.Collections.Generic.List<string>();");
@@ -650,7 +652,7 @@ namespace TestNamespace
         runResult.GeneratedTrees.Length.Should().Be(2);
 
         var extCode = runResult.GeneratedTrees.First(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal)).GetText().ToString();
-        extCode.Should().Contain("builder[\"valid.alias\"] = typeof(TestNamespace.ValidMessage);");
+        extCode.Should().Contain("builder[\"valid.alias\"] = typeof(global::TestNamespace.ValidMessage);");
         extCode.Should().NotContain("GenericMessage");
     }
 
@@ -683,8 +685,8 @@ namespace TestNamespace
         runResult.GeneratedTrees.Length.Should().Be(2);
 
         var extCode = runResult.GeneratedTrees.First(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal)).GetText().ToString();
-        extCode.Should().Contain("builder[\"dup.alias\"] = typeof(TestNamespace.Message1);");
-        extCode.Should().NotContain("typeof(TestNamespace.Message2)");
+        extCode.Should().Contain("builder[\"dup.alias\"] = typeof(global::TestNamespace.Message1);");
+        extCode.Should().NotContain("typeof(global::TestNamespace.Message2)");
     }
 
     [Fact]
@@ -737,14 +739,14 @@ using EricksonLopez.Outbox.Serialization;
 
 namespace EricksonLopez.Outbox.Generated;
 
-public sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver
+internal sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver
 {
     private static readonly IReadOnlyDictionary<string, Type> _mappings;
     static GeneratedMessageTypeResolver()
     {
         // FrozenDictionary: build from temp dict, freeze at class init (done once).
         var builder = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
-        builder[""test.alias""] = typeof(TestNamespace.TestMessage);
+        builder[""test.alias""] = typeof(global::TestNamespace.TestMessage);
         _mappings = builder.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -775,7 +777,10 @@ public sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver
     public IReadOnlyDictionary<string, Type> GetAllMappings() => _mappings;
 }
 
-public static partial class OutboxRegistrationExtensions
+/// <summary>
+/// Provides source-generated outbox type mapping and NativeAOT JSON validation extensions.
+/// </summary>
+internal static partial class OutboxRegistrationExtensions
 {
     /// <summary>
     /// Registers the source-generated <see cref=""IOutboxMessageTypeResolver""/> (alias→Type resolver).
@@ -787,6 +792,8 @@ public static partial class OutboxRegistrationExtensions
     /// <c>[JsonSerializable(typeof(YourMessageType))]</c>.
     /// See <c>OutboxJsonContext.g.cs</c> in your obj/ folder for the exact template to use.
     /// </remarks>
+    /// <param name=""options"">The <see cref=""global::EricksonLopez.Outbox.OutboxOptions""/> builder to configure.</param>
+    /// <returns>The same <paramref name=""options""/> instance for fluent chaining.</returns>
     public static global::EricksonLopez.Outbox.OutboxOptions UseGeneratedTypes(
         this global::EricksonLopez.Outbox.OutboxOptions options)
     {
@@ -812,6 +819,11 @@ public static partial class OutboxRegistrationExtensions
     /// copy-pasteable template.
     /// </para>
     /// </remarks>
+    /// <param name=""options"">The <see cref=""global::EricksonLopez.Outbox.OutboxOptions""/> builder to configure.</param>
+    /// <param name=""jsonContext"">The source-generated <see cref=""global::System.Text.Json.Serialization.JsonSerializerContext""/> containing metadata for all outbox message types.</param>
+    /// <returns>The same <paramref name=""options""/> instance for fluent chaining.</returns>
+    /// <exception cref=""global::System.ArgumentNullException""><paramref name=""jsonContext""/> is <see langword=""null""/>.</exception>
+    /// <exception cref=""global::System.InvalidOperationException"">One or more <c>[OutboxMessage]</c> types are missing <c>[JsonSerializable]</c> registration in <paramref name=""jsonContext""/>.</exception>
     public static global::EricksonLopez.Outbox.OutboxOptions UseGeneratedTypes(
         this global::EricksonLopez.Outbox.OutboxOptions options,
         global::System.Text.Json.Serialization.JsonSerializerContext jsonContext)
@@ -854,7 +866,7 @@ public static partial class OutboxRegistrationExtensions
     /// <returns>A read-only collection of all registered message CLR types.</returns>
     public static global::System.Collections.Generic.IReadOnlyList<global::System.Type> GetRegisteredTypes()
     {
-        return new global::System.Type[] { typeof(TestNamespace.TestMessage) };
+        return new global::System.Type[] { typeof(global::TestNamespace.TestMessage) };
     }
 
     /// <summary>
@@ -879,9 +891,10 @@ public static partial class OutboxRegistrationExtensions
     /// </example>
     /// </remarks>
     /// <param name=""jsonContext"">The <see cref=""global::System.Text.Json.Serialization.JsonSerializerContext""/> to validate against.</param>
+    /// <exception cref=""global::System.ArgumentNullException""><paramref name=""jsonContext""/> is <see langword=""null""/>.</exception>
     /// <exception cref=""global::System.InvalidOperationException"">
-    /// Thrown when one or more <c>[OutboxMessage]</c> types are not registered in the context.
-    /// The exception message lists all missing types for easy remediation.
+    /// One or more <c>[OutboxMessage]</c> types are not registered in <paramref name=""jsonContext""/>.
+    /// The exception message lists all missing types for remediation.
     /// </exception>
     public static void ValidateJsonSerializerContext(
         global::System.Text.Json.Serialization.JsonSerializerContext jsonContext)
@@ -943,6 +956,68 @@ public partial class OutboxGeneratedJsonContext : JsonSerializerContext { }
 
         extCode.Should().Be(expectedExt);
         jsonCode.Should().Be(expectedJson);
+    }
+
+    [Fact]
+    public void Generator_Should_Report_CaseInsensitive_DuplicateAlias_And_Escape_Quoted_Aliases()
+    {
+        var source = @"
+using System;
+namespace EricksonLopez.Outbox.Contracts { public sealed class OutboxMessageAttribute : Attribute { public OutboxMessageAttribute(string alias) {} } }
+namespace TestNamespace
+{
+    [EricksonLopez.Outbox.Contracts.OutboxMessage(""Order.V1"")]
+    public class Message1 { }
+
+    [EricksonLopez.Outbox.Contracts.OutboxMessage(""order.v1"")]
+    public class Message2 { }
+
+    [EricksonLopez.Outbox.Contracts.OutboxMessage(""orders.\""special\""\\v1"")]
+    public class QuotedMessage { }
+}";
+
+        var compilation = CSharpCompilation.Create("TestProj")
+            .WithOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .AddSyntaxTrees(CSharpSyntaxTree.ParseText(source))
+            .AddReferences(MetadataReference.CreateFromFile(typeof(object).Assembly.Location));
+
+        var generator = new OutboxTypeMappingGenerator();
+        var driver = CSharpGeneratorDriver.Create(generator);
+        driver = (CSharpGeneratorDriver)driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+
+        diagnostics.Should().ContainSingle(d => d.Id == "OUTBOXSG001");
+        var extCode = driver.GetRunResult().GeneratedTrees.First(t => t.FilePath.EndsWith("OutboxRegistrationExtensions.g.cs", StringComparison.Ordinal)).GetText().ToString();
+        extCode.Should().Contain("builder[\"orders.\\\"special\\\"\\\\v1\"] = typeof(global::TestNamespace.QuotedMessage);");
+    }
+
+    [Fact]
+    public void Generator_Should_Report_OUTBOXSG002_For_Static_Or_Private_Types()
+    {
+        var source = @"
+using System;
+namespace EricksonLopez.Outbox.Contracts { public sealed class OutboxMessageAttribute : Attribute { public OutboxMessageAttribute(string alias) {} } }
+namespace TestNamespace
+{
+    [EricksonLopez.Outbox.Contracts.OutboxMessage(""static.msg"")]
+    public static class StaticMessage { }
+
+    public class Outer
+    {
+        [EricksonLopez.Outbox.Contracts.OutboxMessage(""private.msg"")]
+        private class PrivateMessage { }
+    }
+}";
+
+        var compilation = CSharpCompilation.Create("TestProj")
+            .WithOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .AddSyntaxTrees(CSharpSyntaxTree.ParseText(source))
+            .AddReferences(MetadataReference.CreateFromFile(typeof(object).Assembly.Location));
+
+        var generator = new OutboxTypeMappingGenerator();
+        var driver = CSharpGeneratorDriver.Create(generator);
+        _ = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+
+        diagnostics.Count(d => d.Id == "OUTBOXSG002").Should().Be(2);
     }
 }
 

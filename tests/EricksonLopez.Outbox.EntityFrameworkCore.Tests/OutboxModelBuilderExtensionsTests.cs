@@ -21,7 +21,6 @@ public class OutboxModelBuilderExtensionsTests
         public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
 
         public DbSet<OutboxMessageEntity> Messages => Set<OutboxMessageEntity>();
-        public DbSet<IdempotencyRecordEntity> IdempotencyRecords => Set<IdempotencyRecordEntity>();
         public DbSet<DeadLetterMessageEntity> DeadLetters => Set<DeadLetterMessageEntity>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -94,50 +93,33 @@ public class OutboxModelBuilderExtensionsTests
         retriesProp.GetColumnName().Should().Be("retry_count");
         retriesProp.IsNullable.Should().BeFalse();
 
+        var fencingProp = entityType.GetProperty("FencingToken");
+        fencingProp.GetColumnName().Should().Be("fencing_token");
+        fencingProp.IsNullable.Should().BeFalse();
+        fencingProp.IsConcurrencyToken.Should().BeTrue();
+
         var errProp = entityType.GetProperty("Error");
         errProp.GetColumnName().Should().Be("error");
+
+        var updatedProp = entityType.GetProperty("UpdatedAt");
+        updatedProp.GetColumnName().Should().Be("updated_at");
+
+        var ownerProp = entityType.GetProperty("OwnerId");
+        ownerProp.GetColumnName().Should().Be("owner_id");
+        ownerProp.GetMaxLength().Should().Be(255);
+
+        var tenantProp = entityType.GetProperty("TenantId");
+        tenantProp.GetColumnName().Should().Be("tenant_id");
+        tenantProp.GetMaxLength().Should().Be(255);
+
+        var companyProp = entityType.GetProperty("CompanyId");
+        companyProp.GetColumnName().Should().Be("company_id");
+        companyProp.GetMaxLength().Should().Be(255);
 
         var indexes = entityType.GetIndexes();
         indexes.Should().Contain(i => i.Properties.Count == 2 && i.Properties[0].Name == "State" && i.Properties[1].Name == "CreatedAt");
         var idx = indexes.Single(i => i.Properties.Count == 2 && i.Properties[0].Name == "State" && i.Properties[1].Name == "CreatedAt");
         idx.GetDatabaseName().Should().Be("idx_outbox_messages_state_created");
-    }
-
-    [Fact]
-    public void ApplyOutboxEntityConfigurations_Should_Configure_IdempotencyRecordEntity()
-    {
-        var options = new DbContextOptionsBuilder<TestDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ReplaceService<IModelCacheKeyFactory, NoCacheModelCacheKeyFactory>()
-            .Options;
-
-        using var context = new TestDbContext(options);
-        var model = context.Model;
-        var entityType = model.GetEntityTypes().Single(e => e.ClrType == typeof(IdempotencyRecordEntity));
-
-        entityType.Should().NotBeNull();
-        entityType.GetTableName().Should().Be("idempotency");
-        entityType.GetSchema().Should().Be("test_schema");
-
-        var key = entityType.GetKeys().Single(k => k.IsPrimaryKey());
-        key.Should().NotBeNull();
-        key.Properties.Count.Should().Be(2);
-        key.Properties.Any(p => p.Name == "MessageId").Should().BeTrue();
-        key.Properties.Any(p => p.Name == "ConsumerId").Should().BeTrue();
-
-        var msgIdProp = entityType.GetProperty("MessageId");
-        msgIdProp.GetColumnName().Should().Be("message_id");
-        msgIdProp.GetMaxLength().Should().Be(255);
-        msgIdProp.IsNullable.Should().BeFalse();
-
-        var consIdProp = entityType.GetProperty("ConsumerId");
-        consIdProp.GetColumnName().Should().Be("consumer_id");
-        consIdProp.GetMaxLength().Should().Be(255);
-        consIdProp.IsNullable.Should().BeFalse();
-
-        var processedProp = entityType.GetProperty("ProcessedAt");
-        processedProp.GetColumnName().Should().Be("processed_at");
-        processedProp.IsNullable.Should().BeFalse();
     }
 
     [Fact]
@@ -223,13 +205,6 @@ public class OutboxModelBuilderExtensionsTests
         deadLetterEntity.Should().NotBeNull();
         deadLetterEntity!.FindPrimaryKey().Should().NotBeNull();
         deadLetterEntity.FindPrimaryKey()!.Properties.Single().Name.Should().Be("Id");
-
-        var idemEntity = modelBuilder.Model.FindEntityType(typeof(IdempotencyRecordEntity));
-        idemEntity.Should().NotBeNull();
-        idemEntity!.FindPrimaryKey().Should().NotBeNull();
-        idemEntity.FindPrimaryKey()!.Properties.Should().HaveCount(2);
-        idemEntity.FindPrimaryKey()!.Properties.Should().Contain(p => p.Name == "MessageId");
-        idemEntity.FindPrimaryKey()!.Properties.Should().Contain(p => p.Name == "ConsumerId");
     }
 }
 

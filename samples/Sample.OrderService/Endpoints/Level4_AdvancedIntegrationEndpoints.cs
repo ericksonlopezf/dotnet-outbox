@@ -15,10 +15,6 @@ using Sample.OrderService.Infrastructure;
 
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 4 — Advanced Integration
-/// Transaction boundaries and Entity Framework Core
-/// </summary>
 public static class Level4_AdvancedIntegrationEndpoints
 {
     public static void MapLevel4AdvancedIntegration(this IEndpointRouteBuilder app)

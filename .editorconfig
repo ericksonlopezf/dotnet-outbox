@@ -1,3 +1,4 @@
+# Copyright © Erickson Lopez. MIT License.
 # Top-most EditorConfig file for EricksonLopez.Outbox
 root = true
 
@@ -90,24 +91,43 @@ dotnet_diagnostic.CA1707.severity = warning
 # xUnit Testing Analyzers
 dotnet_diagnostic.xUnit1051.severity = warning
 
-#### Test & Benchmark Projects Exceptions (ADR-030) ####
+[src/**.cs]
+dotnet_diagnostic.CS0618.severity = error
+dotnet_diagnostic.CS0619.severity = error
+dotnet_diagnostic.CS1591.severity = warning
+dotnet_diagnostic.IDE1006.severity = warning
+dotnet_diagnostic.CA1707.severity = warning
+dotnet_diagnostic.CA1852.severity = warning
+dotnet_diagnostic.CA1305.severity = warning
+
+#### Test, Benchmark & Sample Projects Exceptions (ADR-038) ####
 # Living test specifications follow Roy Osherove's Method_Scenario_Result convention.
 # BenchmarkDotNet methods follow benchmark harness naming conventions.
-# Naming rule diagnostics with underscores are suppressed exclusively for test and benchmark files.
+# Naming rule diagnostics with underscores are suppressed exclusively for test, benchmark, and sample files.
 [tests/**.cs]
 dotnet_diagnostic.IDE1006.severity = none
 dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1852.severity = none
 dotnet_diagnostic.CS1591.severity = none
 dotnet_diagnostic.CA1305.severity = none
 
 [benchmarks/**.cs]
 dotnet_diagnostic.IDE1006.severity = none
 dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1852.severity = none
+dotnet_diagnostic.CS1591.severity = none
+dotnet_diagnostic.CA1305.severity = none
+
+[samples/**.cs]
+dotnet_diagnostic.IDE1006.severity = none
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1852.severity = none
 dotnet_diagnostic.CS1591.severity = none
 dotnet_diagnostic.CA1305.severity = none
 
 [*Tests.cs]
 dotnet_diagnostic.IDE1006.severity = none
 dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1852.severity = none
 dotnet_diagnostic.CS1591.severity = none
 dotnet_diagnostic.CA1305.severity = none

@@ -5,14 +5,16 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <NuGetAudit>false</NuGetAudit>
     <NoWarn>$(NoWarn);CA1305;CS1591</NoWarn>
   <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>    <PackageReference Include="Dapper" />    <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
-    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="coverlet.collector">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="AwesomeAssertions" />
     <PackageReference Include="NSubstitute" />
@@ -20,15 +22,14 @@
     <PackageReference Include="AutoFixture.AutoNSubstitute" />
     <PackageReference Include="FsCheck.Xunit" />
     <PackageReference Include="Testcontainers.MsSql" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
   </ItemGroup>
 
   
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.SqlServer\EricksonLopez.Outbox.Storage.SqlServer.csproj" />
-    <!-- Reference the main test project for any test utilities (e.g. Testcontainers configurations, common fakes) if needed -->
-    <!-- Some files might use common utilities from EricksonLopez.Outbox.Tests, so referencing it is usually required -->
-    <ProjectReference Include="..\EricksonLopez.Outbox.Tests\EricksonLopez.Outbox.Tests.csproj" />
   </ItemGroup>
 
 </Project>

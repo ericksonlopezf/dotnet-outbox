@@ -4,7 +4,7 @@
   <PropertyGroup>
     <Description>PostgreSQL storage provider for EricksonLopez.Outbox. Enables reliable, high-performance, Zero-Reflection, NativeAOT-ready outbox pattern implementation using PostgreSQL.</Description>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;postgresql;npgsql;persistence;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 

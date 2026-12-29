@@ -88,7 +88,8 @@ public class PostgreSqlOutboxRepositoryTests : IAsyncLifetime
             CorrelationId = correlationId ?? msg.CorrelationId,
             CausationId = causationId ?? msg.CausationId,
             Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
-            Headers = System.Text.Encoding.UTF8.GetBytes("{}")
+            Headers = System.Text.Encoding.UTF8.GetBytes("{}"),
+            FencingToken = 0
         };
     }
 
@@ -883,6 +884,107 @@ public class PostgreSqlOutboxRepositoryTests : IAsyncLifetime
 
         var fetched = await sut.FetchPendingAsync(10);
         fetched.Should().NotContain(m => m.Id == msg.Id);
+    }
+
+    [Fact]
+    public async Task InsertBulkAsync_WithTransactionRollback_LeavesZeroRows()
+    {
+        var sut = CreateSut();
+        var msgs = new[]
+        {
+            CreateMessage(state: 0),
+            CreateMessage(state: 0),
+            CreateMessage(state: 0)
+        };
+
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        var txContext = new EricksonLopez.Outbox.Persistence.DbTransactionContext(tx);
+
+        await sut.InsertBulkAsync(msgs, txContext);
+
+        // Roll back the transaction
+        await tx.RollbackAsync();
+
+        // Verify zero rows were persisted
+        await using var verifyConn = await _dataSource.OpenConnectionAsync();
+        var count = await verifyConn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM outbox.messages WHERE id = ANY(@Ids)",
+            new { Ids = msgs.Select(m => m.Id).ToArray() });
+
+        count.Should().Be(0, "Transaction rollback must ensure zero rows remain from bulk copy!");
+    }
+
+    [Fact]
+    public async Task InsertBulkAsync_WithTransactionCommit_PersistsAllRows()
+    {
+        var sut = CreateSut();
+        var msgs = new[]
+        {
+            CreateMessage(state: 0),
+            CreateMessage(state: 0),
+            CreateMessage(state: 0)
+        };
+
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        var txContext = new EricksonLopez.Outbox.Persistence.DbTransactionContext(tx);
+
+        await sut.InsertBulkAsync(msgs, txContext);
+
+        // Commit the transaction
+        await tx.CommitAsync();
+
+        // Verify all rows were persisted
+        await using var verifyConn = await _dataSource.OpenConnectionAsync();
+        var count = await verifyConn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM outbox.messages WHERE id = ANY(@Ids)",
+            new { Ids = msgs.Select(m => m.Id).ToArray() });
+
+        count.Should().Be(3, "Transaction commit must ensure all bulk copy rows are durably persisted!");
+    }
+
+    [Fact]
+    public async Task InsertAsync_WhenNpgsqlTransactionIsNull_ThrowsInvalidOperationException()
+    {
+        var sut = CreateSut();
+        await using var conn = await _dataSource.OpenConnectionAsync();
+        var nullTxCtx = Substitute.For<IOutboxTransactionContext>();
+        nullTxCtx.Connection.Returns(conn);
+        nullTxCtx.Transaction.Returns((object)null!);
+
+        Func<Task> act = async () => await sut.InsertAsync(CreateMessage(), nullTxCtx);
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*Active NpgsqlTransaction is required*");
+    }
+
+    [Fact]
+    public async Task FetchPendingAsync_SubDayMaxMessageAge_ClaimsNewlyInsertedMessageAndPreservesFifoOrder()
+    {
+        var subDayOpts = Options.Create(new OutboxRuntimeOptions
+        {
+            SchemaName = "outbox",
+            TableName = "messages",
+            MaxMessageAge = TimeSpan.FromHours(6),
+            InstanceId = InstanceId
+        });
+        var sut = new PostgreSqlOutboxRepository(_dataSource, subDayOpts);
+
+        var t0 = TruncateToMicroseconds(DateTimeOffset.UtcNow.AddMinutes(-5));
+        var msgFirst = CreateMessage(createdAt: t0);
+        var msgSecond = CreateMessage(createdAt: t0.AddSeconds(1));
+
+        await using (var conn = await _dataSource.OpenConnectionAsync())
+        await using (var tx = await conn.BeginTransactionAsync())
+        {
+            await sut.InsertBatchAsync(new[] { msgSecond, msgFirst }, new DbTransactionContext(tx));
+            await tx.CommitAsync();
+        }
+
+        var claimed = await sut.FetchPendingAsync(10);
+        claimed.Should().HaveCount(2);
+        claimed[0].Id.Should().Be(msgFirst.Id);
+        claimed[1].Id.Should().Be(msgSecond.Id);
     }
 }
 

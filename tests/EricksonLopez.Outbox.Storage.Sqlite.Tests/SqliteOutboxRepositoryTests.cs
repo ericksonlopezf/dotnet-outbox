@@ -11,8 +11,9 @@ using Dapper;
 using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Storage.Sqlite;
-using EricksonLopez.Outbox.Tests.Infrastructure;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Xunit;
 
@@ -53,18 +54,16 @@ public class SqliteOutboxRepositoryTests : IDisposable
         string? correlationId = null,
         string? causationId = null)
     {
-        var builder = new OutboxMessageTestDataBuilder()
-            .WithStatus((OutboxMessageStatus)state)
-            .WithCreatedAt(createdAt ?? DateTimeOffset.UtcNow)
-            .WithRetryCount(retryCount)
-            .WithPayload(System.Text.Encoding.UTF8.GetBytes("{}"))
-            .WithHeaders(System.Text.Encoding.UTF8.GetBytes("{}"));
-
-        if (deliverAt.HasValue) builder.WithDeliverAt(deliverAt.Value);
-        if (correlationId != null) builder.WithCorrelationId(correlationId);
-        if (causationId != null) builder.WithCausationId(causationId);
-
-        return builder.Build();
+        return SqliteTestDatabase.CreateMessage(
+            state: (OutboxMessageStatus)state,
+            createdAt: createdAt ?? DateTimeOffset.UtcNow,
+            deliverAt: deliverAt,
+            retryCount: retryCount,
+            correlationId: correlationId ?? "default-corr",
+            causationId: causationId ?? "default-caus") with
+        {
+            Headers = System.Text.Encoding.UTF8.GetBytes("{}")
+        };
     }
 
     [Fact]
@@ -236,6 +235,7 @@ public class SqliteOutboxRepositoryTests : IDisposable
             deliver_at TEXT,
             state INTEGER NOT NULL,
             retry_count INTEGER NOT NULL DEFAULT 0,
+            fencing_token INTEGER NOT NULL DEFAULT 0,
             owner_id TEXT,
             error TEXT
         );");
@@ -510,6 +510,7 @@ public class SqliteOutboxRepositoryTests : IDisposable
             deliver_at TEXT,
             state INTEGER NOT NULL,
             retry_count INTEGER NOT NULL DEFAULT 0,
+            fencing_token INTEGER NOT NULL DEFAULT 0,
             owner_id TEXT,
             error TEXT
         );");
@@ -570,6 +571,7 @@ public class SqliteOutboxRepositoryTests : IDisposable
             deliver_at TEXT,
             state INTEGER NOT NULL,
             retry_count INTEGER NOT NULL DEFAULT 0,
+            fencing_token INTEGER NOT NULL DEFAULT 0,
             owner_id TEXT,
             error TEXT
         );");
@@ -648,6 +650,199 @@ public class SqliteOutboxRepositoryTests : IDisposable
 
         var countAfter = await sut.GetPendingCountAsync();
         countAfter.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task InsertBatchAsync_Over500Messages_ChunksBelowSqliteVariableLimit()
+    {
+        var sut = CreateSut();
+        var batch = Enumerable.Range(0, 1205).Select(_ => CreateMessage()).ToArray();
+
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+
+        await sut.InsertBatchAsync(batch, new DbTransactionContext(tx));
+        await tx.CommitAsync();
+
+        var count = await connection.ExecuteScalarAsync<int>("SELECT COUNT(1) FROM messages");
+        count.Should().Be(1205);
+    }
+
+    [Fact]
+    public async Task GetMessageAsync_ExistingAndMissingId_ReturnsExpectedMessage()
+    {
+        var sut = CreateSut();
+        var deliverAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        var msg = CreateMessage(correlationId: "corr-get", causationId: "caus-get", deliverAt: deliverAt);
+
+        await using (var connection = new SqliteConnection(_connectionString))
+        {
+            await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            await sut.InsertAsync(msg, new DbTransactionContext(tx));
+            await tx.CommitAsync();
+        }
+
+        var found = await sut.GetMessageAsync(msg.Id);
+        found.Should().NotBeNull();
+        found!.Id.Should().Be(msg.Id);
+        found.CorrelationId.Should().Be("corr-get");
+        found.CausationId.Should().Be("caus-get");
+        found.DeliverAt.Should().NotBeNull();
+        found.DeliverAt!.Value.Should().BeCloseTo(deliverAt, TimeSpan.FromMilliseconds(1));
+
+        var missing = await sut.GetMessageAsync(Guid.NewGuid());
+        missing.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task MarkAsDispatchedAsync_WhenLeaseReclaimedByAnotherWorker_DoesNotDeleteRow()
+    {
+        var workerAOpts = Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions { InstanceId = "worker-a" });
+        var workerBOpts = Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions { InstanceId = "worker-b" });
+        var workerA = new SqliteOutboxRepository(() => new SqliteConnection(_connectionString), workerAOpts);
+        var workerB = new SqliteOutboxRepository(() => new SqliteConnection(_connectionString), workerBOpts);
+
+        var msg = CreateMessage();
+        await using (var connection = new SqliteConnection(_connectionString))
+        {
+            await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            await workerA.InsertAsync(msg, new DbTransactionContext(tx));
+            await tx.CommitAsync();
+        }
+
+        var claimedByA = await workerA.FetchPendingAsync(10);
+        claimedByA.Should().ContainSingle();
+
+        // Simulate lease expiration and claim by Worker B
+        await using (var connection = new SqliteConnection(_connectionString))
+        {
+            await connection.OpenAsync();
+            await connection.ExecuteAsync(
+                "UPDATE messages SET owner_id = 'worker-b', state = 1 WHERE id = @Id",
+                new { Id = msg.Id.ToString() });
+        }
+
+        // Zombie Worker A tries to mark dispatched — must be fenced!
+        await workerA.MarkAsDispatchedAsync(claimedByA);
+
+        var stillPresent = await workerB.GetMessageAsync(msg.Id);
+        stillPresent.Should().NotBeNull("zombie worker must not delete row owned by worker-b");
+    }
+
+    [Fact]
+    public async Task KleppmannFencingToken_MonotonicallyIncrementsOnEveryClaim_AndFencesZombieWorkerEvenWithSameInstanceId()
+    {
+        var now = new DateTimeOffset(2026, 9, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var sharedOpts = Options.Create(new OutboxRuntimeOptions
+        {
+            InstanceId = "worker-shared-id",
+            DeleteOnDispatch = false
+        });
+        var repo = new SqliteOutboxRepository(() => new SqliteConnection(_connectionString), sharedOpts, clock);
+
+        var msg = CreateMessage(createdAt: now.AddSeconds(-1));
+        await using (var connection = new SqliteConnection(_connectionString))
+        {
+            await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            await repo.InsertAsync(msg, new DbTransactionContext(tx));
+            await tx.CommitAsync();
+        }
+
+        // First claim: FencingToken transitions 0 -> 1
+        var firstClaim = await repo.FetchPendingAsync(10);
+        firstClaim.Should().ContainSingle();
+        firstClaim[0].FencingToken.Should().Be(1L);
+
+        var hydrated1 = await repo.GetMessageAsync(msg.Id, msg.CreatedAt);
+        hydrated1.Should().NotBeNull();
+        hydrated1!.FencingToken.Should().Be(1L);
+
+        // First worker stalls beyond stale timeout (5 minutes) -> reclaimed back to Pending (state = 0)
+        clock.Advance(TimeSpan.FromMinutes(6));
+        var reclaimed = await repo.ReclaimStaleMessagesAsync(TimeSpan.FromMinutes(5));
+        reclaimed.Should().Be(1);
+
+        // Second claim (EVEN BY SAME InstanceId!): FencingToken transitions 1 -> 2
+        var secondClaim = await repo.FetchPendingAsync(10);
+        secondClaim.Should().ContainSingle();
+        secondClaim[0].FencingToken.Should().Be(2L);
+
+        // Zombie thread holding stale firstClaim (FencingToken = 1) wakes up and tries every mutation:
+        var zombieRenew = await repo.RenewLeaseAsync(firstClaim, TimeSpan.FromMinutes(5));
+        zombieRenew.Should().Be(0, "stale fencing token 1 must not renew lease held by fencing token 2");
+
+        await repo.MarkAsDispatchedAsync(firstClaim);
+        (await repo.GetMessageAsync(msg.Id))!.Status.Should().Be(OutboxMessageStatus.InFlight, "stale fencing token 1 must not mark message as dispatched");
+
+        await repo.MarkAsFailedAsync(firstClaim, "zombie error", isDeadLetter: false);
+        (await repo.GetMessageAsync(msg.Id))!.Status.Should().Be(OutboxMessageStatus.InFlight, "stale fencing token 1 must not fail active claim");
+
+        await repo.ReleaseInFlightAsync(firstClaim, now.AddMinutes(30));
+        (await repo.GetMessageAsync(msg.Id))!.Status.Should().Be(OutboxMessageStatus.InFlight, "stale fencing token 1 must not release active claim");
+
+        // Active claim (FencingToken = 2) succeeds!
+        await repo.MarkAsDispatchedAsync(secondClaim);
+        var finalMsg = await repo.GetMessageAsync(msg.Id);
+        finalMsg.Should().NotBeNull();
+        finalMsg!.Status.Should().Be(OutboxMessageStatus.Dispatched);
+        finalMsg.FencingToken.Should().Be(2L);
+    }
+
+    [Fact]
+    public async Task RenewLeaseAsync_PreventsStaleReclamation_AndValidatesArguments()
+    {
+        var now = new DateTimeOffset(2026, 9, 1, 14, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var opts = Options.Create(new OutboxRuntimeOptions { InstanceId = "worker-lease", DeleteOnDispatch = false });
+        var repo = new SqliteOutboxRepository(() => new SqliteConnection(_connectionString), opts, clock);
+
+        Func<Task> actNull = async () => await repo.RenewLeaseAsync(null!, TimeSpan.FromSeconds(30));
+        await actNull.Should().ThrowAsync<ArgumentNullException>();
+
+        Func<Task> actZero = async () => await repo.RenewLeaseAsync(Array.Empty<OutboxMessage>(), TimeSpan.Zero);
+        await actZero.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        Func<Task> actNegative = async () => await repo.RenewLeaseAsync(Array.Empty<OutboxMessage>(), TimeSpan.FromSeconds(-1));
+        await actNegative.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        (await repo.RenewLeaseAsync(Array.Empty<OutboxMessage>(), TimeSpan.FromSeconds(30))).Should().Be(0);
+
+        var msg = CreateMessage(createdAt: now.AddSeconds(-1));
+        await using (var connection = new SqliteConnection(_connectionString))
+        {
+            await connection.OpenAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            await repo.InsertAsync(msg, new DbTransactionContext(tx));
+            await tx.CommitAsync();
+        }
+
+        var claimed = await repo.FetchPendingAsync(10);
+        claimed.Should().ContainSingle();
+
+        // Advance 4 minutes (staleTimeout will be 5 minutes) and renew lease
+        clock.Advance(TimeSpan.FromMinutes(4));
+        var renewed = await repo.RenewLeaseAsync(claimed, TimeSpan.FromMinutes(5));
+        renewed.Should().Be(1);
+
+        // Advance another 3 minutes (total 7m > 5m from initial claim, but only 3m < 5m since renewal!)
+        clock.Advance(TimeSpan.FromMinutes(3));
+        var reclaimed = await repo.ReclaimStaleMessagesAsync(TimeSpan.FromMinutes(5));
+        reclaimed.Should().Be(0, "renewed lease must prevent stale reclamation");
+
+        // ReleaseInFlightAsync returns message to Pending with optional deliverAt
+        var nextDelivery = clock.GetUtcNow().AddMinutes(2);
+        await repo.ReleaseInFlightAsync(claimed, nextDelivery);
+
+        var released = await repo.GetMessageAsync(msg.Id);
+        released.Should().NotBeNull();
+        released!.Status.Should().Be(OutboxMessageStatus.Pending);
+        released.DeliverAt.Should().Be(nextDelivery);
+        released.RetryCount.Should().Be(0);
     }
 }
 

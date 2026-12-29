@@ -1,0 +1,18 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Outbox.OpenTelemetry</AssemblyName>
+    <RootNamespace>EricksonLopez.Outbox.OpenTelemetry</RootNamespace>
+    <Description>Zero-leak W3C TraceContext (traceparent, tracestate, baggage) propagator and OpenTelemetry consumer/producer Activity instrumentation for EricksonLopez.Outbox.</Description>
+    <PackageTags>$(CommonPackageTags);outbox;opentelemetry;tracing;w3c;traceparent;observability;native-aot</PackageTags>
+    <IsPackable>true</IsPackable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
+  </ItemGroup>
+
+</Project>

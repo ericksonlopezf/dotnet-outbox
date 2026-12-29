@@ -95,6 +95,14 @@ builder.Services.AddOutbox(options =>
 `RetryPolicy` is an abstract record. Implement your own by overriding `GetNextDelay`:
 
 ```csharp
+// Register via UseBroker (type declarations must follow top-level statements):
+builder.Services.AddOutbox(options =>
+{
+    options.UseBroker(
+        factory: sp => new MyBrokerPublisher(),
+        retryPolicy: new CustomRetryPolicy(MaxAttempts: 7));
+});
+
 // Returns the delay before the next attempt, or null to stop retrying.
 public sealed record CustomRetryPolicy(int MaxAttempts) : RetryPolicy
 {
@@ -104,14 +112,6 @@ public sealed record CustomRetryPolicy(int MaxAttempts) : RetryPolicy
         return TimeSpan.FromSeconds(currentAttempt * 10); // Linear backoff: 10s, 20s, 30s ...
     }
 }
-
-// Register via UseBroker:
-builder.Services.AddOutbox(options =>
-{
-    options.UseBroker(
-        factory: sp => new MyBrokerPublisher(),
-        retryPolicy: new CustomRetryPolicy(MaxAttempts: 7));
-});
 ```
 
 ---
@@ -290,6 +290,12 @@ The `IRetryPolicy` interface allows implementing retry behavior that is more com
 ```csharp
 using EricksonLopez.Outbox.Retry;
 
+// Registration (type declarations must follow top-level statements):
+builder.Services.AddOutbox(options =>
+{
+    options.UseBroker<MyBrokerPublisher>(new ExceptionAwareRetryPolicy(maxAttempts: 4));
+});
+
 // Custom policy: exception-type-aware retry (e.g., only retry transient exceptions)
 public sealed class ExceptionAwareRetryPolicy : IRetryPolicy
 {
@@ -318,12 +324,6 @@ public sealed class ExceptionAwareRetryPolicy : IRetryPolicy
             _ => TimeSpan.FromSeconds(30),
         };
 }
-
-// Registration:
-builder.Services.AddOutbox(options =>
-{
-    options.UseBroker<MyBrokerPublisher>(new ExceptionAwareRetryPolicy(maxAttempts: 4));
-});
 ```
 
 **When to use `IRetryPolicy` vs `RetryPolicy` (abstract record)?**
@@ -392,7 +392,7 @@ DELETE FROM outbox.dead_letters WHERE id = '<message-id>';
 
 ## 4. Error Sanitization (`IErrorSanitizer`)
 
-The `IErrorSanitizer` interface controls how exception messages are persisted to the `last_error` column. The default implementation (`DefaultErrorSanitizer`) automatically redacts common sensitive patterns (passwords, connection strings, API keys, and Bearer tokens) using high-performance compiled source-generated regexes (see [ADR-039](../../adr/039-error-sanitizer-credential-redaction.md)).
+The `IErrorSanitizer` interface controls how exception messages are persisted to the `last_error` column. The default implementation (`DefaultErrorSanitizer`) automatically redacts common sensitive patterns (passwords, connection strings, API keys, and Bearer tokens) using high-performance compiled source-generated regexes (see [ADR-039](../adr/039-error-sanitizer-credential-redaction.md)).
 
 ### Custom Sanitizer Example
 
@@ -438,7 +438,10 @@ The library provides a typed exception hierarchy for programmatic error handling
 using EricksonLopez.Outbox;
 
 // Base class — catch all outbox exceptions:
-catch (OutboxException ex) { ... }
+catch (OutboxException ex)
+{
+    logger.LogError(ex, "Outbox operation failed.");
+}
 
 // Specific types:
 catch (OutboxTypeNotRegisteredException ex)

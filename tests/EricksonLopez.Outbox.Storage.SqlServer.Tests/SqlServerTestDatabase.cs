@@ -29,6 +29,7 @@ public static class SqlServerTestDatabase
                 CREATE TYPE outbox.MessageKeysType AS TABLE (
                     [Id] UNIQUEIDENTIFIER NOT NULL,
                     [CreatedAt] DATETIMEOFFSET NOT NULL,
+                    [FencingToken] BIGINT NOT NULL DEFAULT 0,
                     PRIMARY KEY ([Id], [CreatedAt])
                 );
             END
@@ -48,6 +49,7 @@ public static class SqlServerTestDatabase
                     deliver_at DATETIMEOFFSET,
                     state INT NOT NULL,
                     retry_count INT NOT NULL DEFAULT 0,
+                    fencing_token BIGINT NOT NULL DEFAULT 0,
                     owner_id UNIQUEIDENTIFIER,
                     error NVARCHAR(MAX)
                 );
@@ -99,34 +101,6 @@ public static class SqlServerTestDatabase
             ELSE
             BEGIN
                 TRUNCATE TABLE [dbo].[messages_dead_letters];
-            END
-
-            IF OBJECT_ID('outbox.messages_idempotency', 'U') IS NULL
-            BEGIN
-                CREATE TABLE [outbox].[messages_idempotency] (
-                    message_id NVARCHAR(255) NOT NULL,
-                    consumer_id NVARCHAR(255) NOT NULL,
-                    processed_at DATETIMEOFFSET NOT NULL,
-                    PRIMARY KEY (message_id, consumer_id)
-                );
-            END
-            ELSE
-            BEGIN
-                TRUNCATE TABLE [outbox].[messages_idempotency];
-            END
-
-            IF OBJECT_ID('dbo.messages_idempotency', 'U') IS NULL
-            BEGIN
-                CREATE TABLE [dbo].[messages_idempotency] (
-                    message_id NVARCHAR(255) NOT NULL,
-                    consumer_id NVARCHAR(255) NOT NULL,
-                    processed_at DATETIMEOFFSET NOT NULL,
-                    PRIMARY KEY (message_id, consumer_id)
-                );
-            END
-            ELSE
-            BEGIN
-                TRUNCATE TABLE [dbo].[messages_idempotency];
             END
         ";
 

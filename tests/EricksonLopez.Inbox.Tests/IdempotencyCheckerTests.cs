@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using EricksonLopez.Inbox.Core;
+using EricksonLopez.Inbox.Persistence;
 using NSubstitute;
 using Xunit;
 
@@ -69,20 +70,21 @@ public sealed class IdempotencyCheckerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ExecuteIdempotentlyAsync_DelegatesToFilter_AndReturnsFilterResult(bool filterResult)
+    public async Task ExecuteIdempotentlyAsync_DelegatesToFilterWithTransaction_AndReturnsFilterResult(bool filterResult)
     {
         var store = Substitute.For<IInboxStore>();
         var filter = Substitute.For<IInboxConsumerFilter>();
+        var tx = Substitute.For<IInboxTransactionContext>();
         using var cts = new CancellationTokenSource();
         Func<CancellationToken, ValueTask> handler = _ => ValueTask.CompletedTask;
 
-        filter.ExecuteIdempotentlyAsync("msg-42", "consumer-alpha", handler, cts.Token)
+        filter.ExecuteIdempotentlyAsync("msg-42", "consumer-alpha", handler, tx, cts.Token)
             .Returns(ValueTask.FromResult(filterResult));
 
         var checker = new IdempotencyChecker(store, filter);
-        var result = await checker.ExecuteIdempotentlyAsync("msg-42", "consumer-alpha", handler, cts.Token);
+        var result = await checker.ExecuteIdempotentlyAsync("msg-42", "consumer-alpha", handler, tx, cts.Token);
 
         result.Should().Be(filterResult);
-        _ = filter.Received(1).ExecuteIdempotentlyAsync("msg-42", "consumer-alpha", handler, cts.Token);
+        _ = filter.Received(1).ExecuteIdempotentlyAsync("msg-42", "consumer-alpha", handler, tx, cts.Token);
     }
 }

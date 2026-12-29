@@ -61,7 +61,8 @@ public class MariaDbOutboxRepositoryTests : IAsyncLifetime
             CorrelationId = correlationId ?? msg.CorrelationId,
             CausationId = causationId ?? msg.CausationId,
             Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
-            Headers = System.Text.Encoding.UTF8.GetBytes("{}")
+            Headers = System.Text.Encoding.UTF8.GetBytes("{}"),
+            FencingToken = 0
         };
     }
 

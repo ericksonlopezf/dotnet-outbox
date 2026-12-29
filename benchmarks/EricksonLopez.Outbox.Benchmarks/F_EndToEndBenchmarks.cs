@@ -35,10 +35,6 @@ public class F_EndToEndBenchmarks
         _repo.Reset();
     }
 
-    /// <summary>
-    /// Synthetic End-to-End benchmark simulating:
-    /// Serialize -> Enqueue -> Dequeue -> Deserialize -> Handle
-    /// </summary>
     [Benchmark]
     public async ValueTask EricksonLopezOutbox_Synthetic_E2E()
     {
@@ -76,7 +72,3 @@ public class F_EndToEndBenchmarks
             throw new InvalidOperationException("Deserialization failed");
     }
 }
-
-
-
-

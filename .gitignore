@@ -138,6 +138,8 @@ secrets.json
 *.sqlite3
 *.sqlite-shm
 *.sqlite-wal
+!src/*.Sqlite/
+!tests/*.Sqlite*/
 *.mdf
 *.ldf
 
@@ -170,27 +172,6 @@ logs/
 log/
 tmp/
 temp/
-
-# Internal Audit / Review drafts
-/AUDIT.md
-/AUDIT_*.md
-/*AUDIT*.md
-/REVIEW.md
-/REVIEW_*.md
-/*REVIEW*.md
-/*TODO*.md
-/*DRAFT*.md
-*.draft.md
-drafts/
-!docs/complexity-audit.md
-
-# ====================================================================
-# AI & Modern IDE Tooling Artifacts
-# ====================================================================
-.claude/
-.cursor/
-.copilot/
-.antigravity/
 
 # ====================================================================
 # Operating System Artifacts

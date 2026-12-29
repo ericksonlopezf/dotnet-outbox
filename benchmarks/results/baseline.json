@@ -3,17 +3,17 @@
   "SchemaVersion": "1.0",
   "GeneratedAt": "2026-09-08T00:00:00Z",
   "Description": "Canonical zero-allocation and latency performance baseline for dotnet-outbox",
-  "ZeroAllocPattern": "^(Bind|Map|Tap|ValidateAll|Success|Failure|ZeroAlloc|Span|Stackalloc|TryFormat|.*_TState.*)",
+  "ZeroAllocPattern": "^(Bind|Map|Tap|ValidateAll|Success|Failure|ZeroAlloc|Span|Stackalloc|TryFormat|InMemory_GetAlias|InMemory_Resolve|.*_TState.*)",
   "Benchmarks": {
     "EricksonLopezOutbox_Serialize_Allocating": {
-      "MeanNs": 150.0,
-      "AllocatedBytes": 32,
+      "MeanNs": 89.43,
+      "AllocatedBytes": 592,
       "ZeroAlloc": false
     },
     "EricksonLopezOutbox_Serialize_BufferWriter": {
-      "MeanNs": 25.0,
-      "AllocatedBytes": 0,
-      "ZeroAlloc": true
+      "MeanNs": 65.84,
+      "AllocatedBytes": 32,
+      "ZeroAlloc": false
     },
     "EricksonLopezOutbox_CreateOutboxMessage": {
       "MeanNs": 150.0,
@@ -51,14 +51,14 @@
       "ZeroAlloc": false
     },
     "InMemory_GetAlias": {
-      "MeanNs": 150.0,
-      "AllocatedBytes": 32,
-      "ZeroAlloc": false
+      "MeanNs": 1.37,
+      "AllocatedBytes": 0,
+      "ZeroAlloc": true
     },
     "InMemory_Resolve": {
-      "MeanNs": 150.0,
-      "AllocatedBytes": 32,
-      "ZeroAlloc": false
+      "MeanNs": 2.59,
+      "AllocatedBytes": 0,
+      "ZeroAlloc": true
     },
     "EricksonLopezOutbox_Synthetic_E2E": {
       "MeanNs": 150.0,

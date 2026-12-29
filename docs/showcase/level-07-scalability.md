@@ -11,20 +11,20 @@ This level covers horizontal scaling patterns, database locking strategies, and 
 ```mermaid
 graph TD
     subgraph "Kubernetes / Load Balancer"
-        A[Instance 1 - Dispatcher]
-        B[Instance 2 - Dispatcher]
-        C[Instance 3 - Dispatcher]
+        A["Instance 1 - Dispatcher"]
+        B["Instance 2 - Dispatcher"]
+        C["Instance 3 - Dispatcher"]
     end
 
-    D[(PostgreSQL)]
+    D[("PostgreSQL")]
 
-    A -->|SKIP LOCKED| D
-    B -->|SKIP LOCKED| D
-    C -->|SKIP LOCKED| D
+    A -->|"SKIP LOCKED"| D
+    B -->|"SKIP LOCKED"| D
+    C -->|"SKIP LOCKED"| D
 
-    A -->|Publish batch 1| E((RabbitMQ))
-    B -->|Publish batch 2| E
-    C -->|Publish batch 3| E
+    A -->|"Publish batch 1"| E(("RabbitMQ"))
+    B -->|"Publish batch 2"| E
+    C -->|"Publish batch 3"| E
 ```
 
 ### How It Works
@@ -101,10 +101,10 @@ After storing a message, wake up the dispatcher immediately to skip the next pol
 using EricksonLopez.Outbox.Dispatcher;
 
 // IPollerWakeup is registered automatically by AddOutboxDispatcher()
-await pollerWakeup.WakeAsync(ct); // Signal — does not block
+pollerWakeup.WakeUp(); // Synchronous signal — does not block
 ```
 
-See [Level 5 — Processing](level-05-processing.md#2-adaptive-polling-adaptivepoller) for a complete example.
+See [Level 5 — Processing](level-05-processing.md#2-adaptive-polling-adaptivepoller) for a complete example, and `Levels/Level07_HighThroughputAndScalability.cs` for zero-allocation `ReadOnlyMemory<T>` batching and PostgreSQL RLS session context (`UseRlsAwarePostgreSql` / `PostgreSqlSessionContextMiddleware`).
 
 ### Metrics (`OutboxMetrics`)
 

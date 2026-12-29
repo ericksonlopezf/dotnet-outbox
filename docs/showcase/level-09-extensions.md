@@ -16,13 +16,17 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     base.OnModelCreating(modelBuilder);
 
-    // Registers OutboxMessageEntity, IdempotencyRecordEntity, DeadLetterMessageEntity.
+    // Registers OutboxMessageEntity and DeadLetterMessageEntity.
     // Accepts an optional schema name (default: "outbox"):
     modelBuilder.ApplyOutboxEntityConfigurations(schema: "outbox");
+
+    // For dual-family Inbox entities (inbox.entries, inbox.dead_letters):
+    // modelBuilder.MapInboxEntries(); // from EricksonLopez.Inbox.EntityFrameworkCore
 }
 
-// 2. Register EF Core outbox repositories
+// 2. Register EF Core outbox repositories (+ optionally EF Core Inbox)
 builder.Services.AddOutboxEntityFrameworkCore<AppDbContext>();
+// builder.Services.AddEntityFrameworkCoreInbox<AppDbContext>();
 ```
 
 ### What `AddOutboxEntityFrameworkCore<T>()` Registers
@@ -30,20 +34,19 @@ builder.Services.AddOutboxEntityFrameworkCore<AppDbContext>();
 | Service | Implementation | Lifetime |
 |---|---|---|
 | `IOutboxRepository` | `EntityFrameworkCoreOutboxRepository<TDbContext>` | Scoped |
-| `IIdempotencyRepository` | `EntityFrameworkCoreIdempotencyRepository<TDbContext>` | Scoped |
-| `IDeadLetterRepository` | `EntityFrameworkCoreDeadLetterRepository<TDbContext>` | Singleton |
+| `IDeadLetterRepository` | `EntityFrameworkCoreDeadLetterRepository<TDbContext>` | Scoped |
 | `IOutbox` | `DefaultOutbox` (default implementation) | Scoped |
 
 > [!NOTE]
-> `AddOutboxEntityFrameworkCore<T>()` uses `TryAddScoped` / `TryAddSingleton` — it never overwrites a previously registered service. Register custom implementations **before** calling this method if you need to override any of the above.
+> `AddOutboxEntityFrameworkCore<T>()` uses `TryAddScoped` / `TryAddSingleton` — it never overwrites a previously registered service. Register custom implementations **before** calling this method if you need to override any of the above. For Inbox persistence in EF Core, call `AddEntityFrameworkCoreInbox<AppDbContext>()` from `EricksonLopez.Inbox.EntityFrameworkCore`.
 
-### What `ApplyOutboxEntityConfigurations()` Creates
+### What `ApplyOutboxEntityConfigurations()` + `MapInboxEntries()` Create
 
 | Table | EF Core Entity | Purpose |
 |---|---|---|
 | `{schema}.messages` | `OutboxMessageEntity` | Outbox message storage. |
 | `{schema}.dead_letters` | `DeadLetterMessageEntity` | Failed messages after max retries. |
-| `{schema}.idempotency` | `IdempotencyRecordEntity` | Inbox deduplication records. |
+| `inbox.entries` | `InboxEntryEntity` | Dual-family two-phase Inbox idempotency entries (`EricksonLopez.Inbox.EntityFrameworkCore`). |
 
 ### Column Mappings (Key Columns)
 
@@ -144,11 +147,11 @@ builder.Services.AddMassTransit(cfg =>
 });
 ```
 
-The filter intercepts every consumed message:
-1. Extracts the `MessageId` from the MassTransit message envelope
-2. Calls `IInboxIdempotencyChecker.ShouldSkipAsync()` with the message ID
-3. If the message was already processed, calls `context.Discard()` to skip it silently
-4. Otherwise, allows processing to continue
+The filter intercepts every consumed message using two-phase Inbox tracking (`IInboxStore` + `IInboxTransactionContextFactory` from `EricksonLopez.Inbox`):
+1. Extracts `MessageId` from the MassTransit message envelope (with fallback correlation identifier).
+2. Calls `IInboxStore.TryClaimAsync(...)` for the scoped consumer identifier.
+3. If `InboxClaimOutcome.AlreadyCompleted`, skips duplicate processing silently; if `InboxClaimOutcome.AlreadyInProgress`, throws `InboxMessageInProgressException` for broker redelivery.
+4. Otherwise executes the consumer, marks `MarkCompletedAsync(...)`, or invokes `ReleaseClaimAsync(...)` on failure.
 
 ---
 
@@ -168,14 +171,14 @@ using EricksonLopez.Outbox.Persistence;
 
 ```csharp
 using EricksonLopez.Outbox.Storage.PostgreSql;
+using EricksonLopez.Inbox.PostgreSql;
 using Npgsql;
 
-// The provider requires NpgsqlDataSource — NOT a raw connection string.
+// The providers share NpgsqlDataSource — NOT a raw connection string.
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 
-builder.Services.AddScoped<IOutboxRepository, PostgreSqlOutboxRepository>();
-builder.Services.AddScoped<IIdempotencyRepository, PostgreSqlIdempotencyRepository>();
-builder.Services.AddScoped<IDeadLetterRepository, PostgreSqlDeadLetterRepository>();
+builder.Services.AddPostgreSqlOutbox();
+builder.Services.AddPostgreSqlInbox();
 ```
 
 #### SQL Server
@@ -211,7 +214,7 @@ builder.Services.AddOutbox(options =>
 | **Developer Experience** | Excellent — DbContext integration, code-first migrations | Requires manual schema setup |
 | **Performance** | Very good — slight EF overhead | Maximum — zero allocation hot paths |
 | **NativeAOT** | ⚠️ Limited (EF uses reflection) | ✅ Fully compatible |
-| **Multi-TFM** | `net8.0`, `net9.0`, `net10.0` | `net8.0`, `net9.0`, `net10.0` |
+| **Target Framework** | `net10.0` | `net10.0` |
 | **Schema Customization** | Via `ApplyOutboxEntityConfigurations(schema)` | Via `OutboxRuntimeOptions.SchemaName` |
 
 ---

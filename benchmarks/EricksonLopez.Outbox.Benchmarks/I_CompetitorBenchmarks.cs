@@ -25,7 +25,6 @@ namespace EricksonLopez.Outbox.Benchmarks;
 // B-01 AUDIT FIX: Benchmark Methodology Disclaimer
 //
 // TIER 1 BENCHMARK (Framework Overhead Only — No Database I/O)
-// ============================================================
 // This benchmark measures the per-call overhead of the outbox FRAMEWORK layer:
 // serialization, type resolution, DI resolution, and allocation profile.
 //
@@ -102,7 +101,6 @@ public class I_CompetitorBenchmarks
     private NsTestEvent _nsTestEvent = null!;
     private OrderCreatedEvent _testEvent = null!;
 
-    // --- Outbox Setup ---
     private IOutbox _outbox = null!;
     private DummyTransactionContext _transaction = new();
 
@@ -132,8 +130,23 @@ public class I_CompetitorBenchmarks
         public ValueTask<int> ReclaimStaleMessagesAsync(TimeSpan staleTimeout, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0);
 
+        public ValueTask<int> RenewLeaseAsync(IReadOnlyList<EricksonLopez.Outbox.OutboxMessage> messages, TimeSpan leaseExtension, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
+
+        public ValueTask ReleaseInFlightAsync(IReadOnlyList<EricksonLopez.Outbox.OutboxMessage> messages, DateTimeOffset? deliverAt = null, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+
         public ValueTask<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0L);
+
+        public ValueTask<EricksonLopez.Outbox.OutboxMessage?> GetMessageAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<EricksonLopez.Outbox.OutboxMessage?>(null);
+
+        public ValueTask<EricksonLopez.Outbox.OutboxMessage?> GetMessageAsync(Guid id, DateTimeOffset? createdAtHint, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<EricksonLopez.Outbox.OutboxMessage?>(null);
+
+        public ValueTask<int> PurgeDispatchedMessagesAsync(DateTimeOffset cutoff, int batchSize = 1000, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
     }
 
     private sealed class DummyTypeResolver : EricksonLopez.Outbox.Serialization.IOutboxMessageTypeResolver
@@ -218,43 +231,24 @@ public class I_CompetitorBenchmarks
         }
     }
 
-    // ----- TIER 1 BENCHMARKS: Framework overhead with null/in-memory storage -----
     // These measure serialization, DI, and middleware pipeline cost only.
     // No real database I/O is performed. See class-level disclaimer above.
 
-    /// <summary>
-    /// CAP framework overhead: serialization + null data storage.
-    /// Storage: NullCapDataStorage (StoreMessageAsync returns a fake MediumMessage immediately).
-    /// </summary>
     [Benchmark]
     public async Task CAP_StoreAsync()
     {
         await _capPublisher.PublishAsync("order.created", _testEvent);
     }
 
-    /// <summary>
-    /// NServiceBus framework overhead: serialization + LearningTransport (writes to temp directory).
-    /// NOTE: Unlike the other two benchmarks, NServiceBus DOES perform file system I/O via
-    /// LearningTransport. Results may be significantly affected by disk speed and OS buffering.
-    /// Compare with caution.
-    /// </summary>
     [Benchmark]
     public async Task NServiceBus_StoreAsync()
     {
         await _nsEndpoint.Publish(_nsTestEvent);
     }
 
-    /// <summary>
-    /// EricksonLopez.Outbox framework overhead: zero-reflection serialization + null storage.
-    /// Storage: NullOutboxRepository (InsertAsync = ValueTask.CompletedTask).
-    /// Baseline = true: other benchmarks are shown as ratio vs this one.
-    /// </summary>
     [Benchmark(Baseline = true)]
     public async Task EricksonLopezOutbox_StoreAsync()
     {
         await _outbox.StoreAsync(_testEvent, _transaction);
     }
 }
-
-
-

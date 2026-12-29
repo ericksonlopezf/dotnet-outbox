@@ -46,15 +46,13 @@ The `IOutboxRepository` exposes two overloads for retrieving a single outbox mes
 public interface IOutboxRepository
 {
     // Look up a message by ID (any state: Pending, InFlight, Dispatched, Failed).
-    // Default Interface Method (DIM) — throws NotSupportedException if not overridden
-    // by the storage engine implementation.
     ValueTask<OutboxMessage?> GetMessageAsync(
         Guid messageId,
         CancellationToken cancellationToken = default);
 
     // Overload with createdAt hint for range-partitioned tables.
     // Provides a PostgreSQL partition pruning hint: the query planner prunes all partitions
-    // except the one containing the row with created_at ≈ createdAtHint.
+    // except the one containing the row with created_at ~ createdAtHint.
     ValueTask<OutboxMessage?> GetMessageAsync(
         Guid messageId,
         DateTimeOffset createdAtHint,
@@ -79,7 +77,7 @@ var message = await repository.GetMessageAsync(
 ```
 
 > [!IMPORTANT]
-> `GetMessageAsync` is a **Default Interface Method (DIM)**. If the storage provider you are using does not override it, calling it will throw `NotSupportedException`. `PostgreSqlOutboxRepository` provides a concrete override.
+> Since `v4.0.0`, `GetMessageAsync`, `RenewLeaseAsync`, `ReleaseInFlightAsync`, and `PurgeDispatchedMessagesAsync` are first-class required members of `IOutboxRepository` (all official storage providers implement them directly). Also see `IPostgreSqlDeadLetterRepository` and `IInboxDeadLetterStore` (`EricksonLopez.Inbox`) demonstrated in `Levels/Level11_AdministrationAndDeadLetter.cs`.
 
 > [!TIP]
 > **When to use `createdAtHint`?** In deployments using `PARTITION BY RANGE(created_at)` in PostgreSQL, providing the approximate creation timestamp allows the query planner to prune all irrelevant child partitions, resulting in a single-partition scan instead of a full sequential scan across all partitions. Even an approximate hint (within the day) is sufficient for partition pruning.
@@ -315,8 +313,7 @@ The dispatcher uses this factory to construct a `DeadLetterMessage` from a faile
 using EricksonLopez.Outbox;
 
 // Factory: builds a DeadLetterMessage from a failed OutboxMessage.
-// On .NET 9+, Id uses Guid.CreateVersion7() for monotonic ordering.
-// On .NET 8, Id uses Guid.NewGuid().
+// Id uses Guid.CreateVersion7() for monotonic time-ordered UUIDv7 identifiers.
 var deadLetter = DeadLetterMessage.FromOutboxMessage(
     original: failedOutboxMessage,
     retryCount: 7,
@@ -339,18 +336,13 @@ using EricksonLopez.Outbox;
 // TenantId: set via OutboxMessageBuilder.WithTenantId(tenantId)
 // Stored as a dedicated indexed column — not just a header.
 // The broker publisher reads it to route to a tenant-specific topic/queue.
-await outbox.Publish(new OrderCreatedEvent(...))
-    .WithTenantId("acme")               // → sets x-tenant-id header AND TenantId column
+await outbox.Publish(new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), 99.99m, DateTimeOffset.UtcNow))
+    .WithTenantId("acme")               // -> sets x-tenant-id header AND TenantId column
     .WithTransaction(tx.ToOutboxContext())
     .StoreAsync(ct);
 
 // Extensions: IReadOnlyDictionary<string, string>?
-// Currently not settable via OutboxMessageBuilder (raw constructor only).
-// Reserved for future v2.0 typed routing metadata (Kafka offsets, CDC/WAL metadata).
-// In v1.0: string-only values. Sufficient for string headers but precludes typed metadata.
-//
-// ROADMAP v2.0: Extensions will be upgraded to IReadOnlyDictionary<string, object?>
-// to support non-string values. This is a binary-breaking change deferred from v1.0.
+// Reserved for custom string routing metadata (e.g., Kafka keys, partition hints).
 ```
 
 > [!NOTE]
@@ -368,7 +360,7 @@ using EricksonLopez.Outbox;
 string dispatcherId = OutboxConstants.DispatcherConsumerId; // = "outbox-dispatcher"
 ```
 
-When calling `IInboxIdempotencyChecker.ShouldSkipAsync()` or `ShouldProcessAsync()` in your own consumers, always use a **unique, stable consumer ID** such as `"billing-service.order-created-handler"`. Reusing `OutboxConstants.DispatcherConsumerId` causes idempotency record collisions.
+When calling `IIdempotencyChecker.ExecuteIdempotentlyAsync()` or `IInboxStore.TryClaimAsync()` in your own consumers, always use a **unique, stable consumer ID** such as `"billing-service.order-created-handler"`. Reusing `OutboxConstants.DispatcherConsumerId` causes idempotency record collisions.
 
 ---
 

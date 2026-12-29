@@ -5,36 +5,34 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace EricksonLopez.Outbox.SourceGenerators;
 
 /// <summary>
-/// Provides a source generator that scans for types annotated with <c>OutboxMessageAttribute</c>
+/// Provides a source generator that scans for types annotated with <c>EricksonLopez.Outbox.Contracts.OutboxMessageAttribute</c>
 /// and generates an optimized type resolver and registration extensions.
 /// </summary>
+/// <remarks>
+/// Emits <c>OutboxRegistrationExtensions.g.cs</c> and a template <c>OutboxJsonContext.g.cs</c>, and reports
+/// diagnostics <c>OUTBOXSG001</c> (duplicate alias), <c>OUTBOXSG002</c> (invalid generic, static, or inaccessible message type),
+/// and <c>OUTBOXSG003</c> (no message types discovered when the attribute is present).
+/// </remarks>
 [Generator]
 public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="OutboxTypeMappingGenerator"/> class.
-    /// </summary>
-    public OutboxTypeMappingGenerator()
-    {
-    }
-
     private const string OutboxMessageAttr = "EricksonLopez.Outbox.Contracts.OutboxMessageAttribute";
 
-    // OUTBOXSG001 / OUTBOXSG002 use the SG prefix to distinguish from the Analyzer rules
-    // (OUTBOX001–OUTBOX006) which exist in EricksonLopez.Outbox.Analyzers.
-    // Mixing IDs across projects causes IDE ambiguity and RS2008 tracking conflicts.
     private static readonly DiagnosticDescriptor DuplicateAliasDiagnostic = new(
         id: "OUTBOXSG001",
         title: "Duplicate Outbox Message Alias",
         messageFormat: "The alias '{0}' is already used by type '{1}'. Aliases must be unique.",
         category: "Design",
         defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+        isEnabledByDefault: true,
+        helpLinkUri: "https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/analyzers.md#outboxsg001");
 
     private static readonly DiagnosticDescriptor GenericTypeDiagnostic = new(
         id: "OUTBOXSG002",
@@ -42,35 +40,9 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         messageFormat: "The type '{0}' is a generic type and cannot be used as an outbox message directly. Use non-generic types for messages.",
         category: "Design",
         defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+        isEnabledByDefault: true,
+        helpLinkUri: "https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/analyzers.md#outboxsg002");
 
-    // ISSUE-SG3 FIX: Emitted when an assembly references EricksonLopez.Outbox but has
-    // no types annotated with [OutboxMessage]. Without this warning the user would get
-    // a confusing runtime exception when first calling IOutbox.StoreAsync<T>().
-    //
-    // Severity policy: Warning (not Error).
-    //
-    // Rationale for Warning (not Error):
-    //   An Error breaks compilation for legitimate scenarios:
-    //     - Shared contracts library that defines POCO types but has no DI setup
-    //     - Test project that imports the package only for IOutboxTester / FakeOutboxRepository
-    //     - Transitive dependency (assembly that references the package but doesn't use [OutboxMessage])
-    //   In all these cases, a compile error is hostile. Warning is visible but non-breaking.
-    //
-    // Rationale for not suppressing entirely:
-    //   An assembly that references EricksonLopez.Outbox but contains no [OutboxMessage] types
-    //   will generate a resolver that resolves nothing. Calling IOutbox.StoreAsync<T>() with
-    //   an unregistered T produces a runtime InvalidOperationException silently after deployment.
-    //   The warning makes this potential mistake visible at build time.
-    //
-    // To escalate to Error in your project, add to .editorconfig:
-    //   dotnet_diagnostic.OUTBOXSG003.severity = error
-    //
-    // To suppress entirely (when intentional), add to your .csproj:
-    //   <NoWarn>OUTBOXSG003</NoWarn>
-    //
-    // To suppress via code (when manual registration is used):
-    //   options.UseTypeResolver(myResolver);  // in DI setup
     private static readonly DiagnosticDescriptor NoMessageTypesDiagnostic = new(
         id: "OUTBOXSG003",
         title: "No Outbox Message Types Found",
@@ -82,30 +54,24 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
             + "To escalate to an error: add 'dotnet_diagnostic.OUTBOXSG003.severity = error' to .editorconfig.",
         category: "Design",
         defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true);
+        isEnabledByDefault: true,
+        helpLinkUri: "https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/analyzers.md#outboxsg003");
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OutboxTypeMappingGenerator"/> class.
+    /// </summary>
+    public OutboxTypeMappingGenerator()
+    {
+    }
 
     /// <inheritdoc/>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // ISSUE-SG1 (P3 TODO): Future v2.0 feature — generate PostgreSQL/SQL Server CREATE TABLE scripts
-        // from [OutboxMessage] attribute metadata so users don't need to run Outbox_DDL.sql manually.
-        // Planned output: OutboxTableCreation.g.sql per [OutboxMessage] type, containing:
-        //   - CREATE TABLE IF NOT EXISTS for per-type partitioned tables
-        //   - Indexes on (state, deliver_at, created_at)
-        //   - fillfactor=70, autovacuum settings
-        //   - LISTEN/NOTIFY trigger
-        // This would be gated behind a [GenerateOutboxSchema] assembly attribute to opt-in.
-        //
-        // Deferred because:
-        //   1. SQL output is engine-specific (PostgreSQL vs SQL Server vs SQLite differ substantially)
-        //   2. The Roslyn additional files mechanism needs careful design to avoid conflicts with EF Core migrations
-        //   3. The existing Scripts/Outbox_DDL.sql is well-maintained and sufficient for v1.0
-
         var messageTypes = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 OutboxMessageAttr,
-                predicate: (_, _) => true,
-                transform: (ctx, _) =>
+                predicate: static (node, _) => node is BaseTypeDeclarationSyntax,
+                transform: static (ctx, _) =>
                 {
                     var symbol = (INamedTypeSymbol)ctx.TargetSymbol;
                     var attr = ctx.Attributes[0];
@@ -113,87 +79,86 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
                         ? attr.ConstructorArguments[0].Value?.ToString() ?? symbol.Name
                         : symbol.Name;
 
-                    return new MessageTypeInfo(
-                        FullName: GetRuntimeFullName(symbol),
-                        Alias: alias,
-                        ShortName: symbol.Name,
-                        IsGenericType: symbol.IsGenericType,
-                        IsUnboundGenericType: symbol.IsUnboundGenericType,
-                        Location: symbol.Locations[0]);
-                })
-            .Where(static x => x is not null)
-            .Collect()!;
+                    var location = symbol.Locations.Length > 0
+                        ? DiagnosticLocationInfo.From(symbol.Locations[0])
+                        : default;
 
-        var compilationProvider = context.CompilationProvider;
-        var combined = messageTypes.Combine(compilationProvider);
+                    return new MessageTypeInfo(
+                        RuntimeFullName: GetRuntimeFullName(symbol),
+                        CSharpTypeName: GetCSharpTypeName(symbol),
+                        Alias: alias,
+                        IsInvalidType: symbol.IsGenericType || symbol.IsStatic || IsInaccessibleFromGeneratedCode(symbol),
+                        Location: location);
+                })
+            .Collect();
+
+        var compilationCheck = context.CompilationProvider.Select(static (compilation, _) =>
+        {
+            var hasOutboxAttr = compilation.GetTypeByMetadataName(OutboxMessageAttr) is not null;
+            var hasNonGeneratedTree = false;
+            var firstNonGenPath = string.Empty;
+
+            if (hasOutboxAttr)
+            {
+                foreach (var tree in compilation.SyntaxTrees)
+                {
+                    if (tree.FilePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase) ||
+                        tree.FilePath.EndsWith(".Generated.cs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    hasNonGeneratedTree = true;
+                    firstNonGenPath = tree.FilePath ?? string.Empty;
+                    break;
+                }
+            }
+
+            return new CompilationCheckInfo(hasOutboxAttr, hasNonGeneratedTree, firstNonGenPath);
+        });
+
+        var combined = messageTypes.Combine(compilationCheck);
 
         context.RegisterSourceOutput(combined, static (spc, source) => GenerateCode(spc, source.Left, source.Right));
     }
 
-
     private static void GenerateCode(
         SourceProductionContext spc,
         ImmutableArray<MessageTypeInfo> types,
-        Compilation compilation)
+        CompilationCheckInfo compilationInfo)
     {
         if (types.IsEmpty)
         {
-            // ISSUE-SG3 FIX: Only emit OUTBOXSG003 if this assembly actually references the
-            // outbox core library. Without this guard, source generators run for ALL projects
-            // in the solution, including test projects that don't use [OutboxMessage] at all.
-            //
-            // We check for the OutboxMessageAttribute type because:
-            //   1. It is in EricksonLopez.Outbox.Contracts, referenced by all users.
-            //   2. If it is resolvable, the outbox package is present and the user
-            //      probably forgot to annotate their message types.
-            var outboxAttrSymbol = compilation.GetTypeByMetadataName(OutboxMessageAttr);
-            if (outboxAttrSymbol != null)
+            if (compilationInfo.HasOutboxAttribute)
             {
-                // A-04 AUDIT FIX: Attempt to provide a meaningful diagnostic location instead of
-                // Location.None. A navigable location gives the user a clickable "go to" link
-                // in the IDE error list, pointing them toward where to add [OutboxMessage].
-                //
-                // Strategy: Find the first non-generated SyntaxTree in the compilation and use
-                // the beginning of its root as the location. This points the diagnostic to the
-                // first source file in the project (typically the entry point or a primary type),
-                // which is better than "no location".
-                //
-                // Fallback: Location.None if no suitable syntax tree is found (e.g., source-only projects).
-                Location diagnosticLocation = Location.None;
-                foreach (var tree in compilation.SyntaxTrees)
-                {
-                    // Skip generated files — they're not actionable for the user.
-                    if (tree.FilePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase) ||
-                        tree.FilePath.EndsWith(".Generated.cs", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    var root = tree.GetRoot(spc.CancellationToken);
-                    diagnosticLocation = root.GetLocation();
-                    break;
-                }
+                var diagnosticLocation = compilationInfo.HasNonGeneratedTree
+                    ? Location.Create(compilationInfo.FirstNonGeneratedFilePath, default, default)
+                    : Location.None;
 
                 spc.ReportDiagnostic(Diagnostic.Create(NoMessageTypesDiagnostic, diagnosticLocation));
             }
+
             return;
         }
 
         var validTypes = new List<MessageTypeInfo>();
-        var aliasMap = new Dictionary<string, MessageTypeInfo>(StringComparer.Ordinal);
+        var aliasMap = new Dictionary<string, MessageTypeInfo>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var t in types.Distinct())
         {
-            if (t.IsGenericType)
+            if (t.IsInvalidType)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(GenericTypeDiagnostic, t.Location, t.FullName));
+                spc.ReportDiagnostic(Diagnostic.Create(GenericTypeDiagnostic, t.Location.ToLocation(), t.RuntimeFullName));
                 continue;
             }
 
             if (aliasMap.TryGetValue(t.Alias, out var existing))
             {
-                if (existing.FullName != t.FullName)
+                if (!string.Equals(existing.RuntimeFullName, t.RuntimeFullName, StringComparison.Ordinal))
                 {
-                    spc.ReportDiagnostic(Diagnostic.Create(DuplicateAliasDiagnostic, t.Location, t.Alias, existing.FullName));
+                    spc.ReportDiagnostic(Diagnostic.Create(DuplicateAliasDiagnostic, t.Location.ToLocation(), t.Alias, existing.RuntimeFullName));
                 }
+
                 continue;
             }
 
@@ -201,19 +166,41 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
             validTypes.Add(t);
         }
 
-        // Emit two separate generated files:
-        //   1. OutboxRegistrationExtensions.g.cs — type resolver + UseGeneratedTypes() DI extension
-        //   2. OutboxJsonContext.g.cs            — partial JsonSerializerContext template with [JsonSerializable] per type
         GenerateRegistrationExtensions(spc, validTypes);
         GenerateJsonSerializerContext(spc, validTypes);
     }
 
     internal static string GetRuntimeFullName(INamedTypeSymbol symbol)
     {
-        if (symbol.ContainingType == null)
-            return symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "");
+        if (symbol.ContainingType is null)
+        {
+            return symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                .Replace("global::", string.Empty)
+                .Replace("@", string.Empty);
+        }
 
         return GetRuntimeFullName(symbol.ContainingType) + "+" + symbol.Name;
+    }
+
+    internal static string GetCSharpTypeName(INamedTypeSymbol symbol) =>
+        symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+    private static bool IsInaccessibleFromGeneratedCode(INamedTypeSymbol symbol)
+    {
+        if (symbol.IsFileLocal)
+        {
+            return true;
+        }
+
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -226,9 +213,12 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
     {
         unchecked
         {
-            int hash = 17;
-            foreach (char c in value)
-                hash = hash * 31 + c;
+            var hash = 17;
+            foreach (var c in value)
+            {
+                hash = (hash * 31) + c;
+            }
+
             return hash & 0x7FFFFFFF;
         }
     }
@@ -253,14 +243,8 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("namespace EricksonLopez.Outbox.Generated;");
         sb.AppendLine();
 
-        // ── GeneratedMessageTypeResolver ──────────────────────────────────────
-        sb.AppendLine("public sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver");
+        sb.AppendLine("internal sealed class GeneratedMessageTypeResolver : IOutboxMessageTypeResolver");
         sb.AppendLine("{");
-        // FIX-09: Use FrozenDictionary<string,Type> instead of ImmutableDictionary.
-        // FrozenDictionary is designed for read-heavy, write-once workloads (set once at startup,
-        // read millions of times per second). Benchmarks show ~30% better throughput vs ImmutableDictionary
-        // for string-key lookups due to more aggressive static hash optimization.
-        // It requires .NET 8+ which is already a baseline requirement of this library.
         sb.AppendLine("    private static readonly IReadOnlyDictionary<string, Type> _mappings;");
         sb.AppendLine("    static GeneratedMessageTypeResolver()");
         sb.AppendLine("    {");
@@ -268,8 +252,10 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("        var builder = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);");
         foreach (var t in types)
         {
-            sb.AppendLine($"        builder[\"{t.Alias}\"] = typeof({t.FullName});");
+            var aliasLiteral = SymbolDisplay.FormatLiteral(t.Alias, quote: true);
+            sb.AppendLine($"        builder[{aliasLiteral}] = typeof({t.CSharpTypeName});");
         }
+
         sb.AppendLine("        _mappings = builder.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);");
         sb.AppendLine("    }");
         sb.AppendLine();
@@ -284,13 +270,15 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("        alias = null;");
         sb.AppendLine("        var name = messageType.FullName;");
         sb.AppendLine("        if (name == null) return false;");
-        // switch is O(1) via jump table — no reflection, no dictionary lookup
         sb.AppendLine("        switch (name)");
         sb.AppendLine("        {");
         foreach (var t in types)
         {
-            sb.AppendLine($"            case \"{t.FullName}\": alias = \"{t.Alias}\"; return true;");
+            var runtimeNameLiteral = SymbolDisplay.FormatLiteral(t.RuntimeFullName, quote: true);
+            var aliasLiteral = SymbolDisplay.FormatLiteral(t.Alias, quote: true);
+            sb.AppendLine($"            case {runtimeNameLiteral}: alias = {aliasLiteral}; return true;");
         }
+
         sb.AppendLine("            default: return false;");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
@@ -304,10 +292,10 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    public IReadOnlyDictionary<string, Type> GetAllMappings() => _mappings;");
         sb.AppendLine("}");
         sb.AppendLine();
-        // ── OutboxRegistrationExtensions ──────────────────────────────────────
-        // OutboxRegistrationExtensions is declared as `partial` for future extensibility;
-        // all overloads (no-arg and with JsonSerializerContext) live in this single generated file.
-        sb.AppendLine("public static partial class OutboxRegistrationExtensions");
+        sb.AppendLine("/// <summary>");
+        sb.AppendLine("/// Provides source-generated outbox type mapping and NativeAOT JSON validation extensions.");
+        sb.AppendLine("/// </summary>");
+        sb.AppendLine("internal static partial class OutboxRegistrationExtensions");
         sb.AppendLine("{");
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Registers the source-generated <see cref=\"IOutboxMessageTypeResolver\"/> (alias\u2192Type resolver).");
@@ -319,7 +307,8 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    /// <c>[JsonSerializable(typeof(YourMessageType))]</c>.");
         sb.AppendLine("    /// See <c>OutboxJsonContext.g.cs</c> in your obj/ folder for the exact template to use.");
         sb.AppendLine("    /// </remarks>");
-        // Users call: services.AddOutbox(options => options.UseGeneratedTypes())
+        sb.AppendLine("    /// <param name=\"options\">The <see cref=\"global::EricksonLopez.Outbox.OutboxOptions\"/> builder to configure.</param>");
+        sb.AppendLine("    /// <returns>The same <paramref name=\"options\"/> instance for fluent chaining.</returns>");
         sb.AppendLine("    public static global::EricksonLopez.Outbox.OutboxOptions UseGeneratedTypes(");
         sb.AppendLine("        this global::EricksonLopez.Outbox.OutboxOptions options)");
         sb.AppendLine("    {");
@@ -345,6 +334,11 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    /// copy-pasteable template.");
         sb.AppendLine("    /// </para>");
         sb.AppendLine("    /// </remarks>");
+        sb.AppendLine("    /// <param name=\"options\">The <see cref=\"global::EricksonLopez.Outbox.OutboxOptions\"/> builder to configure.</param>");
+        sb.AppendLine("    /// <param name=\"jsonContext\">The source-generated <see cref=\"global::System.Text.Json.Serialization.JsonSerializerContext\"/> containing metadata for all outbox message types.</param>");
+        sb.AppendLine("    /// <returns>The same <paramref name=\"options\"/> instance for fluent chaining.</returns>");
+        sb.AppendLine("    /// <exception cref=\"global::System.ArgumentNullException\"><paramref name=\"jsonContext\"/> is <see langword=\"null\"/>.</exception>");
+        sb.AppendLine("    /// <exception cref=\"global::System.InvalidOperationException\">One or more <c>[OutboxMessage]</c> types are missing <c>[JsonSerializable]</c> registration in <paramref name=\"jsonContext\"/>.</exception>");
         sb.AppendLine("    public static global::EricksonLopez.Outbox.OutboxOptions UseGeneratedTypes(");
         sb.AppendLine("        this global::EricksonLopez.Outbox.OutboxOptions options,");
         sb.AppendLine("        global::System.Text.Json.Serialization.JsonSerializerContext jsonContext)");
@@ -374,12 +368,8 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    /// <returns>A read-only collection of all registered message type aliases.</returns>");
         sb.AppendLine("    public static global::System.Collections.Generic.IReadOnlyList<string> GetRegisteredAliases()");
         sb.AppendLine("    {");
-        // A-03 AUDIT FIX: Use string.Join to avoid trailing comma on last element.
-        // Previous implementation: sb.Append($"\"{t.Alias}\", ") per element produced
-        // 'new string[] { "a", "b", }' with a trailing comma. While valid C#, it generates
-        // cosmetically inconsistent code and may trigger linters in downstream projects.
         sb.Append("        return new string[] { ");
-        sb.Append(string.Join(", ", types.Select(t => $"\"{t.Alias}\"")));
+        sb.Append(string.Join(", ", types.Select(static t => SymbolDisplay.FormatLiteral(t.Alias, quote: true))));
         sb.AppendLine(" };");
         sb.AppendLine("    }");
         sb.AppendLine();
@@ -393,18 +383,11 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    /// <returns>A read-only collection of all registered message CLR types.</returns>");
         sb.AppendLine("    public static global::System.Collections.Generic.IReadOnlyList<global::System.Type> GetRegisteredTypes()");
         sb.AppendLine("    {");
-        // A-03 AUDIT FIX: Same trailing comma fix as GetRegisteredAliases.
         sb.Append("        return new global::System.Type[] { ");
-        sb.Append(string.Join(", ", types.Select(t => $"typeof({t.FullName})")));
+        sb.Append(string.Join(", ", types.Select(static t => $"typeof({t.CSharpTypeName})")));
         sb.AppendLine(" };");
         sb.AppendLine("    }");
         sb.AppendLine();
-        // ── ValidateJsonSerializerContext ──────────────────────────────────────
-        // P1-1 AUDIT FIX: Auto-generated startup validation that verifies all
-        // [OutboxMessage] types have a matching JsonTypeInfo in the user's
-        // JsonSerializerContext. This catches the #1 user mistake: adding a new
-        // [OutboxMessage] type but forgetting [JsonSerializable(typeof(T))] in
-        // the context — which only manifests as a runtime NullReferenceException.
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Validates that the provided <paramref name=\"jsonContext\"/> contains");
         sb.AppendLine("    /// <c>JsonTypeInfo</c> for every <c>[OutboxMessage]</c>-decorated type discovered at compile time.");
@@ -427,9 +410,10 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    /// </example>");
         sb.AppendLine("    /// </remarks>");
         sb.AppendLine("    /// <param name=\"jsonContext\">The <see cref=\"global::System.Text.Json.Serialization.JsonSerializerContext\"/> to validate against.</param>");
+        sb.AppendLine("    /// <exception cref=\"global::System.ArgumentNullException\"><paramref name=\"jsonContext\"/> is <see langword=\"null\"/>.</exception>");
         sb.AppendLine("    /// <exception cref=\"global::System.InvalidOperationException\">");
-        sb.AppendLine("    /// Thrown when one or more <c>[OutboxMessage]</c> types are not registered in the context.");
-        sb.AppendLine("    /// The exception message lists all missing types for easy remediation.");
+        sb.AppendLine("    /// One or more <c>[OutboxMessage]</c> types are not registered in <paramref name=\"jsonContext\"/>.");
+        sb.AppendLine("    /// The exception message lists all missing types for remediation.");
         sb.AppendLine("    /// </exception>");
         sb.AppendLine("    public static void ValidateJsonSerializerContext(");
         sb.AppendLine("        global::System.Text.Json.Serialization.JsonSerializerContext jsonContext)");
@@ -464,22 +448,6 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         SourceProductionContext spc,
         List<MessageTypeInfo> types)
     {
-        // STJ GENERATOR LIMITATION — Why we cannot emit a working JsonSerializerContext:
-        //
-        // The System.Text.Json (STJ) source generator processes [JsonSerializable] attributes
-        // DURING the same compilation pass as other source generators. However, STJ cannot
-        // inspect files that were *emitted* by another generator in the same pass — it only
-        // processes hand-authored source files.
-        //
-        // Emitting a `partial class Foo : JsonSerializerContext { }` from this generator would
-        // produce a class whose abstract members (GetTypeInfo, GeneratedSerializerOptions) are
-        // never implemented, causing CS0534 compile errors.
-        //
-        // Solution: emit a copy-pasteable template as a comment. Users copy the template into
-        // their project's hand-authored code (any .cs file), and the STJ generator processes
-        // it correctly in the next compilation pass.
-        //
-        // The template is updated automatically when [OutboxMessage] types are added or removed.
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated />");
         sb.AppendLine("// Generated by EricksonLopez.Outbox.SourceGenerators");
@@ -508,16 +476,50 @@ public sealed class OutboxTypeMappingGenerator : IIncrementalGenerator
         sb.AppendLine("    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]");
         foreach (var t in types)
         {
-            sb.AppendLine($"[JsonSerializable(typeof(global::{t.FullName}))]");
+            sb.AppendLine($"[JsonSerializable(typeof({t.CSharpTypeName}))]");
         }
-        sb.AppendLine($"public partial class OutboxGeneratedJsonContext : JsonSerializerContext {{ }}");
+
+        sb.AppendLine("public partial class OutboxGeneratedJsonContext : JsonSerializerContext { }");
         sb.AppendLine("*/");
         sb.AppendLine();
 
         spc.AddSource("OutboxJsonContext.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
-    private sealed record MessageTypeInfo(string FullName, string Alias, string ShortName, bool IsGenericType, bool IsUnboundGenericType, Location? Location);
+    private readonly record struct DiagnosticLocationInfo(
+        bool HasLocation,
+        string FilePath,
+        TextSpan Span,
+        LinePositionSpan LineSpan)
+    {
+        public static DiagnosticLocationInfo From(Location? location)
+        {
+            if (location is null || location == Location.None || !location.IsInSource)
+            {
+                return default;
+            }
+
+            var lineSpan = location.GetLineSpan();
+            return new DiagnosticLocationInfo(
+                HasLocation: true,
+                FilePath: location.SourceTree?.FilePath ?? lineSpan.Path ?? string.Empty,
+                Span: location.SourceSpan,
+                LineSpan: lineSpan.Span);
+        }
+
+        public Location ToLocation() =>
+            HasLocation ? Location.Create(FilePath, Span, LineSpan) : Location.None;
+    }
+
+    private readonly record struct CompilationCheckInfo(
+        bool HasOutboxAttribute,
+        bool HasNonGeneratedTree,
+        string FirstNonGeneratedFilePath);
+
+    private readonly record struct MessageTypeInfo(
+        string RuntimeFullName,
+        string CSharpTypeName,
+        string Alias,
+        bool IsInvalidType,
+        DiagnosticLocationInfo Location);
 }
-
-

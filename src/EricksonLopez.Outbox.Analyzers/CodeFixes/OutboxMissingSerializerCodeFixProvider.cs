@@ -13,12 +13,12 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace EricksonLopez.Outbox.Analyzers;
 
 /// <summary>
-/// Provides a code fix provider for OUTBOX005 that configures a serializer in the OutboxOptions setup.
+/// Provides a code fix provider for OUTBOX005 that configures source-generated types and serialization in OutboxOptions setup.
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(OutboxMissingSerializerCodeFixProvider)), Shared]
 public sealed class OutboxMissingSerializerCodeFixProvider : CodeFixProvider
 {
-    private const string Title = "Add .UseNativeAotJsonSerializer()";
+    private const string Title = "Add .UseGeneratedTypes()";
 
     /// <inheritdoc/>
     public override ImmutableArray<string> FixableDiagnosticIds =>
@@ -31,18 +31,29 @@ public sealed class OutboxMissingSerializerCodeFixProvider : CodeFixProvider
     /// <inheritdoc/>
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = (await context.Document.GetSyntaxRootAsync(context.CancellationToken))!;
-
         var diagnostic = context.Diagnostics[0];
-        var diagnosticSpan = diagnostic.Location.SourceSpan;
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return;
+        }
 
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return;
+        }
+
+        var diagnosticSpan = diagnostic.Location.SourceSpan;
         var invocation = root.FindToken(diagnosticSpan.Start)
             .Parent?
             .AncestorsAndSelf()
             .OfType<InvocationExpressionSyntax>()
             .FirstOrDefault();
 
-        if (invocation is null) return;
+        if (invocation is null)
+        {
+            return;
+        }
 
         context.RegisterCodeFix(
             CodeAction.Create(
@@ -57,52 +68,35 @@ public sealed class OutboxMissingSerializerCodeFixProvider : CodeFixProvider
         InvocationExpressionSyntax invocation,
         CancellationToken ct)
     {
-        var root = (await document.GetSyntaxRootAsync(ct))!;
+        var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
 
         var args = invocation.ArgumentList.Arguments;
-        if (args.Count == 0) return document;
+        if (args.Count == 0)
+        {
+            return document;
+        }
 
         var lambdaArg = args[0].Expression;
-
-        string paramName = "opts";
-        BlockSyntax? newBlock = null;
-
-        var serializerInvocation = SyntaxFactory.ExpressionStatement(
-            SyntaxFactory.InvocationExpression(
-                SyntaxFactory.MemberAccessExpression(
-                    SyntaxKind.SimpleMemberAccessExpression,
-                    SyntaxFactory.IdentifierName(paramName),
-                    SyntaxFactory.IdentifierName("UseNativeAotJsonSerializer")
-                )
-            )
-        );
+        var paramName = "opts";
+        var serializerInvocation = CreateUseGeneratedTypesStatement(paramName);
 
         LambdaExpressionSyntax? newLambda = null;
 
         if (lambdaArg is SimpleLambdaExpressionSyntax simpleLambda)
         {
             paramName = simpleLambda.Parameter.Identifier.Text;
-            serializerInvocation = SyntaxFactory.ExpressionStatement(
-                SyntaxFactory.InvocationExpression(
-                    SyntaxFactory.MemberAccessExpression(
-                        SyntaxKind.SimpleMemberAccessExpression,
-                        SyntaxFactory.IdentifierName(paramName),
-                        SyntaxFactory.IdentifierName("UseNativeAotJsonSerializer")
-                    )
-                )
-            );
+            serializerInvocation = CreateUseGeneratedTypesStatement(paramName);
 
-            if (simpleLambda.Block != null)
+            if (simpleLambda.Block is not null)
             {
-                newBlock = simpleLambda.Block.AddStatements(serializerInvocation);
+                var newBlock = simpleLambda.Block.AddStatements(serializerInvocation);
                 newLambda = simpleLambda.WithBlock(newBlock);
             }
-            else if (simpleLambda.ExpressionBody != null)
+            else if (simpleLambda.ExpressionBody is not null)
             {
-                newBlock = SyntaxFactory.Block(
+                var newBlock = SyntaxFactory.Block(
                     SyntaxFactory.ExpressionStatement(simpleLambda.ExpressionBody),
-                    serializerInvocation
-                );
+                    serializerInvocation);
                 newLambda = simpleLambda.WithExpressionBody(null).WithBlock(newBlock);
             }
         }
@@ -111,33 +105,24 @@ public sealed class OutboxMissingSerializerCodeFixProvider : CodeFixProvider
             if (parenLambda.ParameterList.Parameters.Count > 0)
             {
                 paramName = parenLambda.ParameterList.Parameters[0].Identifier.Text;
-                serializerInvocation = SyntaxFactory.ExpressionStatement(
-                    SyntaxFactory.InvocationExpression(
-                        SyntaxFactory.MemberAccessExpression(
-                            SyntaxKind.SimpleMemberAccessExpression,
-                            SyntaxFactory.IdentifierName(paramName),
-                            SyntaxFactory.IdentifierName("UseNativeAotJsonSerializer")
-                        )
-                    )
-                );
+                serializerInvocation = CreateUseGeneratedTypesStatement(paramName);
             }
 
-            if (parenLambda.Block != null)
+            if (parenLambda.Block is not null)
             {
-                newBlock = parenLambda.Block.AddStatements(serializerInvocation);
+                var newBlock = parenLambda.Block.AddStatements(serializerInvocation);
                 newLambda = parenLambda.WithBlock(newBlock);
             }
-            else if (parenLambda.ExpressionBody != null)
+            else if (parenLambda.ExpressionBody is not null)
             {
-                newBlock = SyntaxFactory.Block(
+                var newBlock = SyntaxFactory.Block(
                     SyntaxFactory.ExpressionStatement(parenLambda.ExpressionBody),
-                    serializerInvocation
-                );
+                    serializerInvocation);
                 newLambda = parenLambda.WithExpressionBody(null).WithBlock(newBlock);
             }
         }
 
-        if (newLambda != null)
+        if (newLambda is not null)
         {
             var newRoot = root.ReplaceNode(lambdaArg, newLambda);
             return document.WithSyntaxRoot(newRoot);
@@ -145,4 +130,12 @@ public sealed class OutboxMissingSerializerCodeFixProvider : CodeFixProvider
 
         return document;
     }
+
+    private static ExpressionStatementSyntax CreateUseGeneratedTypesStatement(string paramName) =>
+        SyntaxFactory.ExpressionStatement(
+            SyntaxFactory.InvocationExpression(
+                SyntaxFactory.MemberAccessExpression(
+                    SyntaxKind.SimpleMemberAccessExpression,
+                    SyntaxFactory.IdentifierName(paramName),
+                    SyntaxFactory.IdentifierName("UseGeneratedTypes"))));
 }

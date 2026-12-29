@@ -47,36 +47,6 @@ public class FakeRepositoryTests
     }
 
     [Fact]
-    public async Task FakeIdempotencyRepository_TryInsertAndCheck_Works()
-    {
-        var sut = new FakeIdempotencyRepository();
-        var record = new IdempotencyRecord
-        {
-            MessageId = "msg1",
-            ConsumerId = "cons1",
-            ProcessedAt = DateTimeOffset.UtcNow
-        };
-
-        var first = await sut.TryInsertAsync(record);
-        first.Should().BeTrue();
-
-        var second = await sut.TryInsertAsync(record);
-        second.Should().BeFalse();
-
-        sut.WasProcessed("msg1", "cons1").Should().BeTrue();
-        sut.WasProcessed("msg2", "cons1").Should().BeFalse();
-        sut.Count.Should().Be(1);
-        sut.Records.Should().ContainSingle();
-
-        await sut.PurgeExpiredRecordsAsync(DateTimeOffset.UtcNow.AddMinutes(1));
-        sut.Count.Should().Be(0);
-
-        await sut.TryInsertAsync(record);
-        sut.Clear();
-        sut.Count.Should().Be(0);
-    }
-
-    [Fact]
     public async Task InMemoryOutboxStoreRepository_InsertAndFetch_WorkCorrectly()
     {
         var sut = new InMemoryOutboxStoreRepository();

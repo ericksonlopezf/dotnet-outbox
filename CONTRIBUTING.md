@@ -2,7 +2,7 @@
 
 # Contributing to EricksonLopez.Outbox
 
-First off, thank you for considering contributing to `EricksonLopez.Outbox`! It's people like you that make this library a world-class standard for .NET.
+Contributions to `EricksonLopez.Outbox` must preserve zero-allocation hot paths, Native AOT compatibility, and deterministic Outbox/Inbox durability invariants.
 
 ## Code of Conduct
 

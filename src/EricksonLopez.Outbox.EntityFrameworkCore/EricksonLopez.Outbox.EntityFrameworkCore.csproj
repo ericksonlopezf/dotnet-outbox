@@ -2,17 +2,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Entity Framework Core integration for EricksonLopez.Outbox. Enables reliable, high-performance, Zero-Reflection, NativeAOT-ready outbox pattern implementation with EF Core.</Description>
-    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;efcore;entity-framework-core;dbcontext;orm;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <Description>Entity Framework Core integration for EricksonLopez.Outbox. Enables reliable, high-performance transactional outbox pattern implementation with EF Core.</Description>
+    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;efcore;dbcontext;orm</PackageTags>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <!-- EX-AOT-PARTIAL: Entity Framework Core relies on runtime expression compilation and reflection-based model building; AOT is not supported -->
+    <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="Microsoft.Extensions.Logging" VersionOverride="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
   </ItemGroup>
 
   <ItemGroup>

@@ -15,15 +15,10 @@ using Sample.OrderService.Domain.Aggregates.OrderAggregate;
 
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 2 — Configuration and Fluent API
-/// Demonstrates the OutboxMessageBuilder for detailed message configuration.
-/// </summary>
 public static class Level2_ConfigurationEndpoints
 {
     public static void MapLevel2Configuration(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 2a: Full OutboxMessageBuilder API ───────────────────────
         // IOutbox.Publish(message) returns OutboxMessageBuilder<TMessage>.
         // The builder supports all enrichment options before StoreAsync().
         app.MapPost("/api/level2/fluent", async (
@@ -60,7 +55,6 @@ public static class Level2_ConfigurationEndpoints
         })
         .WithSummary("Level 2a - Demonstrates OutboxMessageBuilder: WithTransaction, WithHeader, WithCorrelationId, WithCausationId");
 
-        // ─── Endpoint 2b: WithTenantId() — multi-tenancy header enrichment ────
         // OutboxMessageBuilder.WithTenantId(tenantId) is a convenience shortcut that
         // adds the reserved header "x-tenant-id" to the message.
         // The broker publisher can use this header to route to tenant-specific topics/queues.
@@ -100,7 +94,6 @@ public static class Level2_ConfigurationEndpoints
         .WithSummary("Level 2b - WithTenantId(): multi-tenant message enrichment via reserved header")
         .WithTags("Level 2 — Configuration");
 
-        // ─── Endpoint 2c: AddOutboxCleanupService() — soft-delete retention ───
         // When OutboxRuntimeOptions.DeleteOnDispatch = false (soft-delete mode),
         // dispatched messages are retained in the DB with status=2 (Dispatched).
         // AddOutboxCleanupService() registers a background worker that periodically

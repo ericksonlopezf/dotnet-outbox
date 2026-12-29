@@ -38,7 +38,7 @@ internal sealed class OutboxDispatcherOptionsValidator : IValidateOptions<Outbox
             return ValidateOptionsResult.Fail($"{nameof(options.ReclaimInterval)} must be greater than TimeSpan.Zero.");
         }
 
-        // ISSUE-16 FIX: Validate the new configurable metric refresh interval.
+        // FIX: Validate the new configurable metric refresh interval.
         if (options.PendingCountRefreshInterval <= TimeSpan.Zero)
         {
             return ValidateOptionsResult.Fail(
@@ -54,6 +54,11 @@ internal sealed class OutboxDispatcherOptionsValidator : IValidateOptions<Outbox
         if (options.DbRetryBaseDelayMs < 0)
         {
             return ValidateOptionsResult.Fail($"{nameof(options.DbRetryBaseDelayMs)} cannot be negative.");
+        }
+
+        if (options.LeaseRenewalInterval.HasValue && options.LeaseRenewalInterval.Value <= TimeSpan.Zero)
+        {
+            return ValidateOptionsResult.Fail($"{nameof(options.LeaseRenewalInterval)} must be greater than TimeSpan.Zero when specified.");
         }
 
         return ValidateOptionsResult.Success;

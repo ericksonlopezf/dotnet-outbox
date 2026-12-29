@@ -46,7 +46,6 @@ public class OracleOutboxSetupTests
 
         provider.GetRequiredService<IOutboxRepository>().Should().BeOfType<OracleOutboxRepository>();
         provider.GetRequiredService<IDeadLetterRepository>().Should().BeOfType<OracleDeadLetterRepository>();
-        provider.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<OracleIdempotencyRepository>();
     }
 
     [Fact]

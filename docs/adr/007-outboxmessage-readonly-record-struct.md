@@ -1,7 +1,7 @@
 # ADR-007: Use `readonly record struct` as the base type for `OutboxMessage`
 
 ## Status
-Superseded by ADR-012
+Superseded by [ADR-012](./012-outboxmessage-positional-ctor-breaking-change.md)
 
 ## Date
 2026-09-04

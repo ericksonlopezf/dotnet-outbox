@@ -53,8 +53,23 @@ public class J_ParallelBenchmarks
         public ValueTask<int> ReclaimStaleMessagesAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0);
 
+        public ValueTask<int> RenewLeaseAsync(IReadOnlyList<OutboxMessage> messages, TimeSpan leaseExtension, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
+
+        public ValueTask ReleaseInFlightAsync(IReadOnlyList<OutboxMessage> messages, DateTimeOffset? deliverAt = null, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+
         public ValueTask<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0L);
+
+        public ValueTask<OutboxMessage?> GetMessageAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<OutboxMessage?>(null);
+
+        public ValueTask<OutboxMessage?> GetMessageAsync(Guid id, DateTimeOffset? createdAtHint, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<OutboxMessage?>(null);
+
+        public ValueTask<int> PurgeDispatchedMessagesAsync(DateTimeOffset cutoff, int batchSize = 1000, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
     }
 
     private sealed class DummyTypeResolver : EricksonLopez.Outbox.Serialization.IOutboxMessageTypeResolver
@@ -105,12 +120,8 @@ public class J_ParallelBenchmarks
         var tasks = new Task[ThreadCount];
         for (int i = 0; i < ThreadCount; i++)
         {
-            tasks[i] = Task.Run(() => _outbox.StoreAsync(_testEvent, _transaction));
+            tasks[i] = Task.Run(async () => await _outbox.StoreAsync(_testEvent, _transaction).ConfigureAwait(false));
         }
         await Task.WhenAll(tasks);
     }
 }
-
-
-
-

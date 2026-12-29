@@ -1,7 +1,7 @@
 # ADR-008: `ref struct OutboxMessageBuilder` for a Zero-Allocation Fluent API
 
 ## Status
-Superseded by ADR-037
+Superseded by [ADR-037](./037-outboxmessagebuilder-sealed-class-rationale.md)
 
 ## Date
 2026-09-04
@@ -32,10 +32,10 @@ For the builder's use case (fluent chain → `await SaveAsync()`), these restric
 
 ```csharp
 await outbox
-    .StoreAsync(new OrderCreatedEvent(...))  // → ref struct on the stack
-    .WithTransaction(tx)                     // → modifies the stack frame, returns this
-    .WithHeader("TenantId", tenantId)        // → same
-    .SaveAsync(ct);                          // → await here, the builder is discarded
+    .StoreAsync(new OrderCreatedEvent(OrderId: Guid.NewGuid()))  // -> ref struct on the stack
+    .WithTransaction(tx)                                         // -> modifies the stack frame, returns this
+    .WithHeader("TenantId", tenantId)                            // -> same
+    .SaveAsync(ct);                                              // -> await here, the builder is discarded
 ```
 
 ## 5. Optimization: Fast Path vs Metadata Path

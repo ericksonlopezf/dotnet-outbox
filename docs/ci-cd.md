@@ -15,11 +15,11 @@ The `EricksonLopez.Outbox` ecosystem uses a comprehensive suite of 10 specialize
 | **NativeAOT Smoke Test** | `aot-smoke-test.yml` | `push`/`PR` (`main`, `develop`), `workflow_call`, `workflow_dispatch` | Validates NativeAOT compilation (`PublishAot=true`) and runs binary |
 | **Benchmark Regression Gate** | `benchmark-regression-gate.yml` | `pull_request` (`main`, `develop` touching `src/**` or `benchmarks/**`), `workflow_dispatch` | Enforces zero heap allocations (0 B) and <5% latency delta vs baseline |
 | **Baseline Benchmarks** | `benchmarks.yml` | `push v*` tag, `workflow_dispatch` | Captures and persists BenchmarkDotNet baseline on release tags |
-| **Weekly Deep Benchmarks** | `weekly-benchmarks.yml` | Schedule Sun 02:00 UTC, `workflow_dispatch` | Multi-runtime benchmark matrix across .NET 8, 9, and 10 |
+| **Weekly Deep Benchmarks** | `weekly-benchmarks.yml` | Schedule Sun 02:00 UTC, `workflow_dispatch` | Deep BenchmarkDotNet performance suite on .NET 10 (`net10.0`) |
 | **Repo Compliance Gate** | `repo-compliance.yml` | `push`, `pull_request` (`main`), `workflow_dispatch` | Verifies architecture invariants, ADR registry, and naming conventions |
-| **Mutation Testing Matrix** | `mutation-testing.yml` | Schedule Mon 04:00 UTC, `workflow_dispatch` | Runs Stryker.NET across 34 parallel package jobs (score ≥95%) |
+| **Mutation Testing Matrix** | `mutation-testing.yml` | `push`, `pull_request` (`main`), Schedule Mon 04:00 UTC, `workflow_dispatch` | Runs Stryker.NET across 44 package configs (score ≥95%) |
 | **Release Please** | `release-please.yml` | `push` → `main` | Generates Conventional Commit release PRs and tags `v*.*.*` |
-| **Publish Packages** | `publish.yml` | `push v*.*.*` tag, `workflow_dispatch` | Validates gates, packs 36 packages, signs, attests, and pushes to NuGet |
+| **Publish Packages** | `publish.yml` | `push v*.*.*` tag, `workflow_dispatch` | Validates gates, packs 44 packages, signs, attests, and pushes to NuGet |
 
 ---
 
@@ -27,63 +27,63 @@ The `EricksonLopez.Outbox` ecosystem uses a comprehensive suite of 10 specialize
 
 ```mermaid
 flowchart TD
-    subgraph PullRequest["Pull Request & Merge to main/develop"]
-        PR[Developer opens PR / pushes code]
-        PR --> CI[ci.yml Orchestrator]
-        PR --> BRG[benchmark-regression-gate.yml]
-        PR --> RCG[repo-compliance.yml]
+    subgraph PullRequest["Pull Request and Merge to main or develop"]
+        PR["Developer opens PR / pushes code"]
+        PR --> CI["ci.yml Orchestrator"]
+        PR --> BRG["benchmark-regression-gate.yml"]
+        PR --> RCG["repo-compliance.yml"]
 
         subgraph CIOrchestration["ci.yml"]
-            CI --> DBT[dotnet-build-test.yml]
-            CI --> AOT[aot-smoke-test.yml]
+            CI --> DBT["dotnet-build-test.yml"]
+            CI --> AOT["aot-smoke-test.yml"]
         end
 
         subgraph BuildTest["dotnet-build-test.yml"]
-            DBT --> SNK1[Restore SNK Key]
-            SNK1 --> RESTORE1[dotnet restore]
-            RESTORE1 --> SONAR1[SonarScanner Begin]
-            SONAR1 --> BUILD1[dotnet build Release]
-            BUILD1 --> TEST1[dotnet test + Coverlet]
-            TEST1 --> SONAR2[SonarScanner End]
-            SONAR2 --> CODECOV1[Upload to Codecov]
+            DBT --> SNK1["Restore SNK Key"]
+            SNK1 --> RESTORE1["dotnet restore"]
+            RESTORE1 --> SONAR1["SonarScanner Begin"]
+            SONAR1 --> BUILD1["dotnet build Release"]
+            BUILD1 --> TEST1["dotnet test + Coverlet"]
+            TEST1 --> SONAR2["SonarScanner End"]
+            SONAR2 --> CODECOV1["Upload to Codecov"]
         end
 
         subgraph AOTSmoke["aot-smoke-test.yml"]
-            AOT --> CLANG[Install clang & lld]
-            CLANG --> PUB_AOT[dotnet publish --PublishAot=true]
-            PUB_AOT --> RUN_AOT[Execute AOT Binary]
+            AOT --> CLANG["Install clang and lld"]
+            CLANG --> PUB_AOT["dotnet publish --PublishAot=true"]
+            PUB_AOT --> RUN_AOT["Execute AOT Binary"]
         end
 
         subgraph BenchGate["benchmark-regression-gate.yml"]
-            BRG --> BENCH_RUN[Run BenchmarkDotNet on net10.0]
-            BENCH_RUN --> EVAL_GATE[verify-benchmark-gate.ps1]
-            EVAL_GATE --> HEAP_CHK{Allocations == 0 B?}
-            EVAL_GATE --> LAT_CHK{Regression <= 5%?}
+            BRG --> BENCH_RUN["Run BenchmarkDotNet on net10.0"]
+            BENCH_RUN --> EVAL_GATE["verify-benchmark-gate.ps1"]
+            EVAL_GATE --> HEAP_CHK{"Allocations == 0 B?"}
+            EVAL_GATE --> LAT_CHK{"Regression <= 5%?"}
         end
 
         subgraph CompGate["repo-compliance.yml"]
-            RCG --> SCRIPT_NODE[node scripts/verify-compliance.js]
-            SCRIPT_NODE --> SCRIPT_PWSH[pwsh scripts/verify-compliance.ps1]
-            SCRIPT_PWSH --> DIAG_BUILD[dotnet build with TreatWarningsAsErrors]
+            RCG --> SCRIPT_NODE["node scripts/verify-compliance.js"]
+            SCRIPT_NODE --> SCRIPT_PWSH["pwsh scripts/verify-compliance.ps1"]
+            SCRIPT_PWSH --> DIAG_BUILD["dotnet build with TreatWarningsAsErrors"]
         end
     end
 
-    subgraph ReleaseFlow["Automated Release & Publishing"]
-        PR_MERGE[PR merged to main] --> RP[release-please.yml]
-        RP --> RP_PR{Release PR exists?}
-        RP_PR -- No --> RP_CREATE[Open / Update Release PR]
-        RP_PR -- Merged --> RP_TAG[Create GitHub Release + tag vX.Y.Z]
-        RP_TAG --> PUB[publish.yml]
+    subgraph ReleaseFlow["Automated Release and Publishing"]
+        PR_MERGE["PR merged to main"] --> RP["release-please.yml"]
+        RP --> RP_PR{"Release PR exists?"}
+        RP_PR -- "No" --> RP_CREATE["Open / Update Release PR"]
+        RP_PR -- "Merged" --> RP_TAG["Create GitHub Release + tag vX.Y.Z"]
+        RP_TAG --> PUB["publish.yml"]
 
         subgraph PublishPipeline["publish.yml"]
-            PUB --> VER[Resolve Version]
-            VER --> MUT_CHK[Verify Stryker Mutation Gate]
-            MUT_CHK --> SNK2[Restore SNK Key]
-            SNK2 --> PACK[dotnet pack -c Release — 36 packages]
-            PACK --> ATTEST[Sigstore Provenance Attestation]
-            ATTEST --> OIDC[NuGet OIDC Login]
-            OIDC --> PUSH[dotnet nuget push --skip-duplicate]
-            PUSH --> GH_REL[Publish GitHub Release Notes]
+            PUB --> VER["Resolve Version"]
+            VER --> MUT_CHK["Verify Stryker Mutation Gate"]
+            MUT_CHK --> SNK2["Restore SNK Key"]
+            SNK2 --> PACK["dotnet pack -c Release"]
+            PACK --> ATTEST["Sigstore Provenance Attestation"]
+            ATTEST --> OIDC["NuGet OIDC Login"]
+            OIDC --> PUSH["dotnet nuget push --skip-duplicate"]
+            PUSH --> GH_REL["Publish GitHub Release Notes"]
         end
     end
 ```
@@ -98,7 +98,7 @@ flowchart TD
 - **Forwarded Secrets**: `SNK_KEY`, `CODECOV_TOKEN`, `SONAR_TOKEN`.
 
 ### 3.2 Reusable Build & Test (`dotnet-build-test.yml`)
-- **Execution Matrix**: Ubuntu Latest with .NET SDK 10.0.x (and multi-targeting fallback down to .NET 8.0.x).
+- **Execution Matrix**: Ubuntu Latest with .NET SDK 10.0.x (`net10.0` LTS).
 - **Service Containers**:
   - PostgreSQL 16 Alpine (`postgres:16-alpine`, port 5432)
   - RabbitMQ 3 Management Alpine (`rabbitmq:3-management-alpine`, port 5672)
@@ -135,8 +135,8 @@ flowchart TD
   - Runs all non-integration unit tests.
 
 ### 3.6 Scheduled Mutation Testing (`mutation-testing.yml`)
-- **Schedule**: Weekly on Monday at 04:00 UTC (and manual dispatch).
-- **Parallel Matrix**: 34 separate jobs running Stryker.NET with dedicated configuration files (`stryker-*.json`).
+- **Schedule & Triggers**: `push`/`pull_request` on `main` (differential affected-package detection), weekly on Monday at 04:00 UTC (`run-all: true`), and manual `workflow_dispatch` / `workflow_call`.
+- **Parallel Matrix**: Up to 44 package configurations running Stryker.NET with dedicated configuration files (`stryker-*.json`).
 - **Thresholds**:
   - `break=95%`: Build fails if mutation score drops below 95%.
   - `high=100%`: Green target.
@@ -153,7 +153,7 @@ flowchart TD
   1. Validates mutation testing score threshold via `scripts/verify-mutation-gate.js`.
   2. Runs test suite with `--configuration Release`.
   3. Uploads verification coverage report to Codecov (`publish-gate` flag).
-- **Packaging**: Packs all 36 packable projects in Release mode with Strong Name signing.
+- **Packaging**: Packs all 44 packable projects in Release mode with Strong Name signing.
 - **Supply Chain Attestation**: Invokes `actions/attest-build-provenance@v2` generating SLSA / Sigstore cryptographic build provenance.
 - **Publishing**: Uses GitHub OIDC trusted publishing with `NuGet/login@v1` and pushes packages to NuGet.org with `--skip-duplicate`.
 

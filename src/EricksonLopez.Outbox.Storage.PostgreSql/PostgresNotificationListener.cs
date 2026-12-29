@@ -19,10 +19,9 @@ namespace EricksonLopez.Outbox.Storage.PostgreSql;
 /// to PostgreSQL notifications rather than relying solely on polling.
 /// </para>
 /// <para>
-/// Includes an infinite retry loop to handle database disconnects gracefully.
+/// Retries continuously with a 5-second delay to recover from database disconnects cleanly.
 /// </para>
 /// </remarks>
-
 public sealed class PostgresNotificationListener : BackgroundService
 {
     private readonly NpgsqlDataSource _dataSource;
@@ -36,7 +35,10 @@ public sealed class PostgresNotificationListener : BackgroundService
     /// <param name="dataSource">The PostgreSQL data source that creates connections.</param>
     /// <param name="logger">The logger that records listener activity and errors.</param>
     /// <param name="timeProvider">The time provider for deterministic testing.</param>
-    /// <param name="pollerWakeup">The wakeup signal interface to trigger the dispatcher poller (optional).</param>
+    /// <param name="pollerWakeup">The optional wakeup signal interface used to trigger the dispatcher poller.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="dataSource"/>, <paramref name="logger"/>, or <paramref name="timeProvider"/> is <see langword="null"/>.
+    /// </exception>
     [CLSCompliant(false)]
     public PostgresNotificationListener(NpgsqlDataSource dataSource, ILogger<PostgresNotificationListener> logger, TimeProvider timeProvider, IPollerWakeup? pollerWakeup = null)
     {
@@ -50,7 +52,7 @@ public sealed class PostgresNotificationListener : BackgroundService
     /// Executes the continuous listening loop for PostgreSQL notifications.
     /// </summary>
     /// <param name="stoppingToken">A cancellation token that signals when the listener should terminate.</param>
-    /// <returns>A task that represents the asynchronous execution of the listener.</returns>
+    /// <returns>A <see cref="Task"/> representing the asynchronous execution of the listener.</returns>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (_pollerWakeup == null)
@@ -119,12 +121,12 @@ public sealed class PostgresNotificationListener : BackgroundService
     }
 
     /// <summary>
-    /// Event raised when the listener has successfully connected and subscribed to the notification channel.
+    /// Occurs when the listener has successfully connected and subscribed to the notification channel.
     /// </summary>
     public event EventHandler? OnListeningStarted;
 
     /// <summary>
-    /// Event raised when a notification message is received from PostgreSQL.
+    /// Occurs when a notification message is received from PostgreSQL.
     /// </summary>
     public event EventHandler? OnMessageReceived;
 }

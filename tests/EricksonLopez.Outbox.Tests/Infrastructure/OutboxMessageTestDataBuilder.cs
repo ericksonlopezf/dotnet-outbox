@@ -4,9 +4,6 @@ using EricksonLopez.Outbox;
 
 namespace EricksonLopez.Outbox.Tests.Infrastructure;
 
-/// <summary>
-/// Fluent test data builder for <see cref="OutboxMessage"/> with sensible defaults.
-/// </summary>
 public sealed class OutboxMessageTestDataBuilder
 {
     private Guid _id = Guid.NewGuid();

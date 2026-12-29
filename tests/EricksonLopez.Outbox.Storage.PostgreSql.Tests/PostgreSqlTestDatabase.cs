@@ -13,7 +13,6 @@ public static class PostgreSqlTestDatabase
     public const string Schema = "outbox";
     public const string MessagesTable = "messages";
     public const string DeadLettersTable = "messages_dead_letters";
-    public const string IdempotencyTable = "messages_idempotency";
 
     public static async Task EnsureSchemaAsync(NpgsqlDataSource dataSource)
     {
@@ -35,6 +34,7 @@ public static class PostgreSqlTestDatabase
                 deliver_at TIMESTAMPTZ,
                 state INT NOT NULL,
                 retry_count INT NOT NULL DEFAULT 0,
+                fencing_token BIGINT NOT NULL DEFAULT 0,
                 owner_id UUID,
                 error TEXT,
                 PRIMARY KEY (id, created_at)
@@ -55,14 +55,7 @@ public static class PostgreSqlTestDatabase
                 last_error TEXT
             );
 
-            CREATE TABLE IF NOT EXISTS outbox.messages_idempotency (
-                message_id VARCHAR(255) NOT NULL,
-                consumer_id VARCHAR(255) NOT NULL,
-                processed_at TIMESTAMPTZ NOT NULL,
-                PRIMARY KEY (message_id, consumer_id)
-            );
-
-            TRUNCATE TABLE outbox.messages, outbox.messages_dead_letters, outbox.messages_idempotency;
+            TRUNCATE TABLE outbox.messages, outbox.messages_dead_letters;
         ";
 
         await connection.ExecuteAsync(sql);

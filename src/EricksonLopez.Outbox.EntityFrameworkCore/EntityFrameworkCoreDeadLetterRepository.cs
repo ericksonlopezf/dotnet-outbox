@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.EntityFrameworkCore.Entities;
 using EricksonLopez.Outbox.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -24,8 +23,8 @@ public class EntityFrameworkCoreDeadLetterRepository<TDbContext> : IDeadLetterRe
     /// <summary>
     /// Initializes a new instance of the <see cref="EntityFrameworkCoreDeadLetterRepository{TDbContext}"/> class.
     /// </summary>
-    /// <param name="serviceProvider">The service provider to resolve scoped DbContext instances.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="serviceProvider"/> is <see langword="null"/></exception>
+    /// <param name="serviceProvider">The service provider used to create async DI scopes for resolving <typeparamref name="TDbContext"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="serviceProvider"/> is <see langword="null"/>.</exception>
     public EntityFrameworkCoreDeadLetterRepository(IServiceProvider serviceProvider)
     {
         ArgumentNullException.ThrowIfNull(serviceProvider);
@@ -38,13 +37,44 @@ public class EntityFrameworkCoreDeadLetterRepository<TDbContext> : IDeadLetterRe
     /// <inheritdoc/>
     public async ValueTask InsertAsync(
         DeadLetterMessage message,
-        EricksonLopez.Outbox.Persistence.IOutboxTransactionContext? transaction,
+        IOutboxTransactionContext? transaction,
         CancellationToken cancellationToken = default)
     {
         var entity = DeadLetterMessageEntity.FromModel(message);
-        var dbContext = _serviceProvider.GetRequiredService<TDbContext>();
+
+        if (transaction?.Connection is TDbContext txDbContext)
+        {
+            var exists = await txDbContext.Set<DeadLetterMessageEntity>()
+                .AnyAsync(d => d.Id == entity.Id, cancellationToken)
+                .ConfigureAwait(false);
+            if (!exists)
+            {
+                txDbContext.Set<DeadLetterMessageEntity>().Add(entity);
+                await txDbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        await using var scope = _serviceProvider.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
+        var alreadyExists = await dbContext.Set<DeadLetterMessageEntity>()
+            .AnyAsync(d => d.Id == entity.Id, cancellationToken)
+            .ConfigureAwait(false);
+        if (alreadyExists)
+        {
+            return;
+        }
+
         dbContext.Set<DeadLetterMessageEntity>().Add(entity);
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException)
+        {
+            // Idempotent duplicate dead-letter insert (FW-021).
+        }
     }
 
     /// <inheritdoc/>
@@ -53,10 +83,31 @@ public class EntityFrameworkCoreDeadLetterRepository<TDbContext> : IDeadLetterRe
         DateTimeOffset? after = null,
         CancellationToken cancellationToken = default)
     {
+        if (limit <= 0)
+        {
+            return Array.Empty<DeadLetterMessage>();
+        }
+
         await using var scope = _serviceProvider.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
-        var query = dbContext.Set<DeadLetterMessageEntity>().AsQueryable();
+        if (string.Equals(dbContext.Database.ProviderName, "Microsoft.EntityFrameworkCore.Sqlite", StringComparison.Ordinal))
+        {
+            var all = await dbContext.Set<DeadLetterMessageEntity>()
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var filtered = after.HasValue ? all.Where(d => d.DeadLetteredAt > after.Value) : all;
+            return filtered
+                .OrderBy(d => d.DeadLetteredAt)
+                .ThenBy(d => d.Id)
+                .Take(limit)
+                .Select(e => e.ToModel())
+                .ToList();
+        }
+
+        IQueryable<DeadLetterMessageEntity> query = dbContext.Set<DeadLetterMessageEntity>().AsNoTracking();
         if (after.HasValue)
         {
             query = query.Where(d => d.DeadLetteredAt > after.Value);
@@ -64,6 +115,7 @@ public class EntityFrameworkCoreDeadLetterRepository<TDbContext> : IDeadLetterRe
 
         var entities = await query
             .OrderBy(d => d.DeadLetteredAt)
+            .ThenBy(d => d.Id)
             .Take(limit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -97,11 +149,20 @@ public class EntityFrameworkCoreDeadLetterRepository<TDbContext> : IDeadLetterRe
     {
         await using var scope = _serviceProvider.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
+        List<DeadLetterMessageEntity> oldMessages;
 
-        var oldMessages = await dbContext.Set<DeadLetterMessageEntity>()
-            .Where(d => d.DeadLetteredAt < olderThan)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+        if (string.Equals(dbContext.Database.ProviderName, "Microsoft.EntityFrameworkCore.Sqlite", StringComparison.Ordinal))
+        {
+            var all = await dbContext.Set<DeadLetterMessageEntity>().ToListAsync(cancellationToken).ConfigureAwait(false);
+            oldMessages = all.Where(d => d.DeadLetteredAt < olderThan).ToList();
+        }
+        else
+        {
+            oldMessages = await dbContext.Set<DeadLetterMessageEntity>()
+                .Where(d => d.DeadLetteredAt < olderThan)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (oldMessages.Count > 0)
         {
@@ -110,7 +171,3 @@ public class EntityFrameworkCoreDeadLetterRepository<TDbContext> : IDeadLetterRe
         }
     }
 }
-
-
-
-

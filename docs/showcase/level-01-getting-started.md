@@ -54,7 +54,8 @@ public class AppDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
         
-        // Adds OutboxMessages, DeadLetters, and IdempotencyRecords tables
+        // Adds outbox.messages and outbox.dead_letters tables
+        // (For Inbox idempotency tables, pair with modelBuilder.MapInboxEntries() from EricksonLopez.Inbox.EntityFrameworkCore)
         modelBuilder.ApplyOutboxEntityConfigurations();
     }
 }

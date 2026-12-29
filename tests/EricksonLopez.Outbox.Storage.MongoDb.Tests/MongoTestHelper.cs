@@ -13,4 +13,5 @@ internal static class MongoTestHelper
     public static BsonDocument Render(this FilterDefinition<BsonDocument> filter) => filter.Render(Args);
     public static BsonDocument Render(this UpdateDefinition<BsonDocument> update) => update.Render(Args).AsBsonDocument;
     public static BsonDocument Render(this SortDefinition<BsonDocument> sort) => sort.Render(Args);
+    public static BsonDocument Render(this ProjectionDefinition<BsonDocument, BsonDocument> projection) => projection.Render(Args).Document!;
 }

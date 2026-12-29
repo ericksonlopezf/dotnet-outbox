@@ -1,0 +1,32 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Inbox.SqlServer</AssemblyName>
+    <RootNamespace>EricksonLopez.Inbox.SqlServer</RootNamespace>
+    <PackageId>EricksonLopez.Inbox.SqlServer</PackageId>
+    <Description>SQL Server two-phase lease-fenced consumer Inbox store for EricksonLopez.Inbox (uses Microsoft.Data.SqlClient).</Description>
+    <PackageTags>$(CommonPackageTags);inbox;idempotency;deduplication;sqlserver;mssql</PackageTags>
+    <IsPackable>true</IsPackable>
+    <!-- EX-AOT-PARTIAL: Microsoft.Data.SqlClient relies on reflection/dynamic loading for SNI and SQL types; AOT is not supported -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+</Project>

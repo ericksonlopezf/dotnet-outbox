@@ -12,16 +12,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 7 — Scalability
-/// Demonstrates configuration options of OutboxDispatcherOptions for horizontal
-/// scaling, throughput, rate limiting, and the manual wake-up mechanism of the poller.
-/// </summary>
 public static class Level7_ScalabilityEndpoints
 {
     public static void MapLevel7Scalability(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 7a: OutboxDispatcherOptions explained ─────────────────
         // All properties that control the dispatcher's behavior.
         app.MapGet("/api/level7/dispatcher-options", () =>
         {
@@ -33,14 +27,14 @@ public static class Level7_ScalabilityEndpoints
                     new { property = "BatchSize", type = "int", defaultValue = "100", description = "Maximum messages read from DB per polling cycle. Increase for higher throughput; decrease for lower memory latency." },
                     new { property = "MaxDegreeOfParallelism", type = "int", defaultValue = "min(ProcessorCount, 8)", description = "Concurrent consumers of the internal channel. A value of 1 guarantees strict FIFO order. Increase for higher parallel throughput." },
                     new { property = "PollingInterval", type = "TimeSpan", defaultValue = "500ms", description = "Wait interval when the DB is empty. Only applies if UseAdaptivePolling=false." },
-                    new { property = "UseAdaptivePolling", type = "bool", defaultValue = "true", description = "The poller dynamically adjusts the interval based on load: 0ms when there are messages, PollingInterval when empty." },
+                    new { property = "UseAdaptivePolling", type = "bool", defaultValue = "true", description = "The poller dynamically adjusts the interval based on load: 10ms adaptive floor when there are messages, PollingInterval when empty." },
                     new { property = "ChannelCapacity", type = "int", defaultValue = "1000", description = "Maximum capacity of the Channels.Channel<T> between the poller and consumers. Provides natural backpressure." },
                     new { property = "MaxBatchesPerSecond", type = "int", defaultValue = "0 (no limit)", description = "Rate limiting on the dispatcher. Limits how many batches are processed per second during backlog drain. 0 = unlimited." },
                     new { property = "MaxRetryCount", type = "int", defaultValue = "10", description = "Number of retries before dead-lettering the message." },
                     new { property = "ReclaimTimeout", type = "TimeSpan", defaultValue = "5 min", description = "Maximum time a message can be InFlight before being reclaimed (crash recovery)." },
                     new { property = "ReclaimInterval", type = "TimeSpan", defaultValue = "1 min", description = "Frequency of the stale message reclamation job." },
                     new { property = "DbRetryMaxAttempts", type = "int", defaultValue = "3", description = "Retries of transient DB operations (MarkAsDispatched, MarkAsFailed)." },
-                    new { property = "DbRetryBaseDelayMs", type = "int", defaultValue = "50ms", description = "Base delay for linear DB retry: attempt * DbRetryBaseDelayMs." },
+                    new { property = "DbRetryBaseDelayMs", type = "int", defaultValue = "50ms", description = "Base delay for exponential DB retry with jitter: 2^(attempt-1) * DbRetryBaseDelayMs (±25% jitter)." },
                     new { property = "HasOnlySingletonMiddlewares", type = "bool", defaultValue = "false", description = "Optimization: if all middlewares are Singleton, the pipeline is cached and not rebuilt per batch." },
                 },
                 horizontalScalingNote = "The dispatcher uses SELECT FOR UPDATE SKIP LOCKED (PostgreSQL) / RowLock hints (SQL Server) " +
@@ -61,7 +55,6 @@ services.AddOutboxDispatcher(options =>
         .WithSummary("Level 7a - OutboxDispatcherOptions: complete property reference")
         .WithTags("Level 7 — Scalability");
 
-        // ─── Endpoint 7b: OutboxRuntimeOptions explained ─────────────────────
         // OutboxRuntimeOptions controls the behavior of the producer and the store.
         app.MapGet("/api/level7/runtime-options", () =>
         {
@@ -102,7 +95,6 @@ services.AddOutbox(options =>
         .WithSummary("Level 7b - OutboxRuntimeOptions: complete property reference")
         .WithTags("Level 7 — Scalability");
 
-        // ─── Endpoint 7c: IPollerWakeup — Manual wake-up of the poller ──────────
         // IPollerWakeup allows waking up the AdaptivePoller from external code.
         // Useful to force a polling cycle immediately after storing a critical
         // message, without waiting for the next interval.

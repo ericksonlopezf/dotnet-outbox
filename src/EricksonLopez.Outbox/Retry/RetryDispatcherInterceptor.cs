@@ -1,10 +1,7 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using EricksonLopez.Outbox;
-using EricksonLopez.Result;
 using Microsoft.Extensions.Logging;
 
 namespace EricksonLopez.Outbox.Retry;
@@ -31,8 +28,33 @@ public sealed partial class RetryDispatcherInterceptor : IBrokerPublisher
     /// <param name="policy">The retry policy to apply.</param>
     /// <param name="circuitBreaker">The circuit breaker state tracker.</param>
     /// <param name="logger">The logger instance.</param>
+    /// <exception cref="ArgumentNullException">Any of <paramref name="inner"/>, <paramref name="policy"/>, <paramref name="circuitBreaker"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
     public RetryDispatcherInterceptor(IBrokerPublisher inner, RetryPolicy policy, CircuitBreakerState circuitBreaker, ILogger<RetryDispatcherInterceptor> logger)
         : this(inner, policy, circuitBreaker, logger, Task.Delay)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RetryDispatcherInterceptor"/> class with an explicit <see cref="TimeProvider"/>.
+    /// </summary>
+    /// <param name="inner">The underlying broker publisher.</param>
+    /// <param name="policy">The retry policy to apply.</param>
+    /// <param name="circuitBreaker">The circuit breaker state tracker.</param>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="timeProvider">Optional time provider used for retry delays.</param>
+    /// <exception cref="ArgumentNullException">Any of <paramref name="inner"/>, <paramref name="policy"/>, <paramref name="circuitBreaker"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    public RetryDispatcherInterceptor(
+        IBrokerPublisher inner,
+        RetryPolicy policy,
+        CircuitBreakerState circuitBreaker,
+        ILogger<RetryDispatcherInterceptor> logger,
+        TimeProvider? timeProvider)
+        : this(
+            inner,
+            policy,
+            circuitBreaker,
+            logger,
+            timeProvider is not null ? (delay, ct) => Task.Delay(delay, timeProvider, ct) : Task.Delay)
     {
     }
 
@@ -43,12 +65,20 @@ public sealed partial class RetryDispatcherInterceptor : IBrokerPublisher
         ILogger<RetryDispatcherInterceptor> logger,
         Func<TimeSpan, CancellationToken, Task>? delayFunc)
     {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(circuitBreaker);
+        ArgumentNullException.ThrowIfNull(logger);
+
         _inner = inner;
         _policy = policy;
         _circuitBreaker = circuitBreaker;
         _logger = logger;
         _delayFunc = delayFunc ?? Task.Delay;
     }
+
+    /// <inheritdoc/>
+    public string BrokerSystemName => _inner.BrokerSystemName;
 
     internal CircuitBreakerState CircuitBreaker => _circuitBreaker;
     internal RetryPolicy Policy => _policy;
@@ -105,7 +135,7 @@ public sealed partial class RetryDispatcherInterceptor : IBrokerPublisher
             if (!nextDelay.HasValue)
             {
                 LogRetryExhausted(attempt);
-                return DispatchResult.FailFatal(new InvalidOperationException($"Retry policy exhausted after {attempt} attempts.", result.Error));
+                return result;
             }
 
             LogPublishFailed(result.Error, nextDelay.Value.TotalMilliseconds, attempt);

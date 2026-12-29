@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when an outbox message type is not registered in the type resolver
+/// Represents the exception thrown when an outbox message type is not registered in the type resolver
 /// and strict type mapping is enforced.
 /// </summary>
 public sealed class OutboxTypeNotRegisteredException : OutboxException

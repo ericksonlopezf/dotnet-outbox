@@ -198,7 +198,7 @@ public class InMemoryOutboxStoreRepositoryTests
         // Let's manipulate via API
         _sut.Reset();
         await _sut.InsertAsync(inFlightMsg, _tx);
-        await _sut.FetchPendingAsync(10);
+        var claimedInFlight = await _sut.FetchPendingAsync(10);
 
         await _sut.InsertAsync(dispatchedMsg, _tx);
         await _sut.MarkAsDispatchedAsync(new[] { dispatchedMsg });
@@ -209,9 +209,9 @@ public class InMemoryOutboxStoreRepositoryTests
         await _sut.InsertAsync(pendingMsg, _tx);
 
         (await _sut.GetMessageAsync(pendingMsg.Id)).Should().BeEquivalentTo(pendingMsg);
-        (await _sut.GetMessageAsync(inFlightMsg.Id)).Should().BeEquivalentTo(inFlightMsg);
+        (await _sut.GetMessageAsync(inFlightMsg.Id)).Should().BeEquivalentTo(claimedInFlight[0]);
         (await _sut.GetMessageAsync(dispatchedMsg.Id)).Should().BeEquivalentTo(dispatchedMsg);
-        (await _sut.GetMessageAsync(failedMsg.Id)).Should().BeEquivalentTo(failedMsg);
+        (await _sut.GetMessageAsync(failedMsg.Id)).Should().BeEquivalentTo(failedMsg with { Status = OutboxMessageStatus.DeadLettered, RetryCount = 1, Error = "err" });
         (await _sut.GetMessageAsync(missingMsg.Id)).Should().BeNull();
     }
 

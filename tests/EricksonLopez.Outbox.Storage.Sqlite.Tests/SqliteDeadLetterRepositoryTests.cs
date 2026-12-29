@@ -304,4 +304,48 @@ public class SqliteDeadLetterRepositoryTests : IDisposable
         results.Should().NotContain(m => m.Id == oldMsg.Id);
         results.Should().Contain(m => m.Id == newMsg.Id);
     }
+
+    [Fact]
+    public async Task GuardErrorsNonUtcTimestampsAndTextColumns_HandledCorrectly()
+    {
+        var badMonitor = Substitute.For<IOptionsMonitor<OutboxRuntimeOptions>>();
+        badMonitor.CurrentValue.Returns(new OutboxRuntimeOptions { TableName = "" });
+        Action emptyTable = () => _ = new SqliteDeadLetterRepository(() => new SqliteConnection(_connectionString), badMonitor);
+        emptyTable.Should().Throw<ArgumentException>().WithMessage("*Table name contains invalid characters*");
+
+        var wsMonitor = Substitute.For<IOptionsMonitor<OutboxRuntimeOptions>>();
+        wsMonitor.CurrentValue.Returns(new OutboxRuntimeOptions { TableName = "   " });
+        Action wsTable = () => _ = new SqliteDeadLetterRepository(() => new SqliteConnection(_connectionString), wsMonitor);
+        wsTable.Should().Throw<ArgumentException>().WithMessage("*Table name contains invalid characters*");
+
+        var sut = CreateSut();
+        var msg = _autoFixture.Create<DeadLetterMessage>() with { Payload = "{}"u8.ToArray(), Headers = "{}"u8.ToArray() };
+        var badConnTx = Substitute.For<IOutboxTransactionContext>();
+        badConnTx.Connection.Returns("not-sqlite");
+        Func<Task> badConnAct = async () => await sut.InsertAsync(msg, badConnTx);
+        (await badConnAct.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("SqliteConnection");
+
+        var nullTx = Substitute.For<IOutboxTransactionContext>();
+        nullTx.Connection.Returns(_connection);
+        nullTx.Transaction.Returns((object?)null);
+        Func<Task> nullTxAct = async () => await sut.InsertAsync(msg, nullTx);
+        (await nullTxAct.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("Active SqliteTransaction");
+
+        // Unspecified timestamps (no 'Z') must be assumed UTC; TEXT columns in payload/headers decoded via ReadBlobOrText
+        var id = Guid.NewGuid();
+        await _connection.ExecuteAsync(@"
+            INSERT INTO messages_dead_letters
+            (id, original_message_id, type, payload, correlation_id, causation_id, headers_json, created_at, dead_lettered_at, retry_count, reason, last_error)
+            VALUES (@Id, @OrigId, 'text.evt', '{""text"":1}', NULL, NULL, '{""hdr"":2}', '2026-10-01 12:30:00', '2026-10-01 13:45:00', 2, 'r', NULL)",
+            new { Id = id.ToString(), OrigId = Guid.NewGuid().ToString() });
+
+        var list = await sut.GetAsync(100);
+        var fetched = list.Single(x => x.Id == id);
+        fetched.CreatedAt.Offset.Should().Be(TimeSpan.Zero);
+        fetched.CreatedAt.Hour.Should().Be(12);
+        fetched.DeadLetteredAt.Offset.Should().Be(TimeSpan.Zero);
+        fetched.DeadLetteredAt.Hour.Should().Be(13);
+        System.Text.Encoding.UTF8.GetString(fetched.Payload.Span).Should().Be("{\"text\":1}");
+        System.Text.Encoding.UTF8.GetString(fetched.Headers.Span).Should().Be("{\"hdr\":2}");
+    }
 }

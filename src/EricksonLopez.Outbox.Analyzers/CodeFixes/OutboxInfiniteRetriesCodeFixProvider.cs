@@ -31,40 +31,76 @@ public sealed class OutboxInfiniteRetriesCodeFixProvider : CodeFixProvider
     /// <inheritdoc/>
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = (await context.Document.GetSyntaxRootAsync(context.CancellationToken))!;
-
         var diagnostic = context.Diagnostics[0];
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return;
+        }
+
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return;
+        }
+
         var diagnosticSpan = diagnostic.Location.SourceSpan;
+        var tokenParent = root.FindToken(diagnosticSpan.Start).Parent;
+        if (tokenParent is null)
+        {
+            return;
+        }
 
-        var argument = root.FindToken(diagnosticSpan.Start)
-            .Parent?
-            .AncestorsAndSelf()
-            .OfType<ArgumentSyntax>()
-            .FirstOrDefault();
+        var argument = tokenParent.AncestorsAndSelf().OfType<ArgumentSyntax>().FirstOrDefault();
+        if (argument is not null)
+        {
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: Title,
+                    createChangedDocument: ct => SetArgumentMaxAttemptsToDefaultAsync(context.Document, argument, ct),
+                    equivalenceKey: Title),
+                diagnostic);
+            return;
+        }
 
-        if (argument is null) return;
-
-        context.RegisterCodeFix(
-            CodeAction.Create(
-                title: Title,
-                createChangedDocument: ct => SetMaxAttemptsToDefaultAsync(context.Document, argument, ct),
-                equivalenceKey: Title),
-            diagnostic);
+        var assignment = tokenParent.AncestorsAndSelf().OfType<AssignmentExpressionSyntax>().FirstOrDefault();
+        if (assignment is not null)
+        {
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: Title,
+                    createChangedDocument: ct => SetAssignmentMaxAttemptsToDefaultAsync(context.Document, assignment, ct),
+                    equivalenceKey: Title),
+                diagnostic);
+        }
     }
 
-    private static async Task<Document> SetMaxAttemptsToDefaultAsync(
+    private static async Task<Document> SetArgumentMaxAttemptsToDefaultAsync(
         Document document,
         ArgumentSyntax argument,
         CancellationToken ct)
     {
-        var root = (await document.GetSyntaxRootAsync(ct))!;
-
+        var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
         var literal = SyntaxFactory.LiteralExpression(
             SyntaxKind.NumericLiteralExpression,
             SyntaxFactory.Literal(3));
 
         var newArgument = argument.WithExpression(literal);
         var newRoot = root.ReplaceNode(argument, newArgument);
+        return document.WithSyntaxRoot(newRoot);
+    }
+
+    private static async Task<Document> SetAssignmentMaxAttemptsToDefaultAsync(
+        Document document,
+        AssignmentExpressionSyntax assignment,
+        CancellationToken ct)
+    {
+        var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
+        var literal = SyntaxFactory.LiteralExpression(
+            SyntaxKind.NumericLiteralExpression,
+            SyntaxFactory.Literal(3));
+
+        var newAssignment = assignment.WithRight(literal);
+        var newRoot = root.ReplaceNode(assignment, newAssignment);
         return document.WithSyntaxRoot(newRoot);
     }
 }

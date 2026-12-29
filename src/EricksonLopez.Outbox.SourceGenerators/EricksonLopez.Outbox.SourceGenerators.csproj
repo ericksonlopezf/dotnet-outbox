@@ -3,16 +3,25 @@
 
   <PropertyGroup>
     <Description>Source Generators for EricksonLopez.Outbox. Delivers high-performance, Zero-Reflection, NativeAOT-ready compile-time code generation for the transactional outbox pattern.</Description>
-    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;source-generator;roslyn;code-generation;codegen;native-aot</PackageTags>
+    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;source-generator;roslyn;code-generation;native-aot</PackageTags>
     <TargetFramework>netstandard2.0</TargetFramework>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <!-- CS8622: Known Roslyn nullability quirk with IncrementalValuesProvider Collect()
-         RS1032: False-positive about DiagnosticDescriptor — not applicable to pure source generators. -->
-    <NoWarn>$(NoWarn);CS8622;RS1032</NoWarn>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <EnablePackageValidation>false</EnablePackageValidation>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- NU5128: Source generator packages place assemblies in analyzers/dotnet/cs without lib/ entries. -->
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>

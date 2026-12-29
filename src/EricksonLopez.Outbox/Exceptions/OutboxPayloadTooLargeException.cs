@@ -3,7 +3,7 @@
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when a message payload exceeds the configured maximum payload size limit.
+/// Represents the exception thrown when a message payload exceeds the configured maximum payload size limit.
 /// </summary>
 public sealed class OutboxPayloadTooLargeException : OutboxException
 {

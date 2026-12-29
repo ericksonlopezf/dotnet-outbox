@@ -1,4 +1,5 @@
 // Copyright © Erickson Lopez. MIT License.
+using EricksonLopez.Inbox.EntityFrameworkCore;
 using EricksonLopez.Outbox.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Sample.OrderService.Domain.Aggregates.OrderAggregate;
@@ -20,7 +21,8 @@ public sealed class AppDbContext : DbContext
         // Configure the Order entity (defaults to mapping to the Orders table)
         modelBuilder.Entity<Order>().HasKey(x => x.Id);
 
-        // Add the necessary tables for Outbox and Inbox
+        // Add the Outbox and Inbox tables
         modelBuilder.ApplyOutboxEntityConfigurations();
+        modelBuilder.MapInboxEntries();
     }
 }

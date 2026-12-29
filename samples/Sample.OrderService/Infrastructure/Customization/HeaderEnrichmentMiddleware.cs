@@ -9,14 +9,8 @@ using EricksonLopez.Outbox.Pipeline;
 
 namespace Sample.OrderService.Infrastructure.Customization;
 
-/// <summary>
-/// Showcase Middleware 3: Header Enrichment
-/// Demonstrates the "Enrich-and-Pass-Through" pattern.
-/// Injects dynamic headers before passing the message to the broker.
-/// </summary>
 public sealed class HeaderEnrichmentMiddleware : IOutboxMiddleware
 {
-    /// <inheritdoc/>
     public ValueTask<DispatchResult> InvokeAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

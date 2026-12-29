@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when a dispatch operation fails fatally after exhausting all retry policies.
+/// Represents the exception thrown when a dispatch operation fails fatally after exhausting all retry policies.
 /// </summary>
 public sealed class OutboxDispatchException : OutboxException
 {

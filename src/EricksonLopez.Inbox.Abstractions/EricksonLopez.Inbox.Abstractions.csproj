@@ -2,7 +2,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>EricksonLopez.Inbox.Abstractions</AssemblyName>
     <RootNamespace>EricksonLopez.Inbox</RootNamespace>
     <PackageId>EricksonLopez.Inbox.Abstractions</PackageId>
@@ -16,9 +16,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\..\dotnet-idempotency\src\EricksonLopez.Idempotency.Abstractions\EricksonLopez.Idempotency.Abstractions.csproj"
-                      Condition="Exists('..\..\..\dotnet-idempotency\src\EricksonLopez.Idempotency.Abstractions\EricksonLopez.Idempotency.Abstractions.csproj')" />
+                      Condition="'$(UseLocalSiblingProjects)' == 'true' And Exists('..\..\..\dotnet-idempotency\src\EricksonLopez.Idempotency.Abstractions\EricksonLopez.Idempotency.Abstractions.csproj')" />
     <PackageReference Include="EricksonLopez.Idempotency.Abstractions"
-                      Condition="!Exists('..\..\..\dotnet-idempotency\src\EricksonLopez.Idempotency.Abstractions\EricksonLopez.Idempotency.Abstractions.csproj')" />
+                      Condition="'$(UseLocalSiblingProjects)' != 'true' Or !Exists('..\..\..\dotnet-idempotency\src\EricksonLopez.Idempotency.Abstractions\EricksonLopez.Idempotency.Abstractions.csproj')" />
   </ItemGroup>
 
 </Project>

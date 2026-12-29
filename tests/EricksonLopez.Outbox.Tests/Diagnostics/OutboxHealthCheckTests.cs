@@ -12,7 +12,6 @@ using EricksonLopez.Outbox.Dispatcher;
 using EricksonLopez.Outbox.Hosting;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Tests.Infrastructure;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;

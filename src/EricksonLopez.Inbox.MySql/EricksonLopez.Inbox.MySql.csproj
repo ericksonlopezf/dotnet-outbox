@@ -1,0 +1,31 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Inbox.MySql</AssemblyName>
+    <RootNamespace>EricksonLopez.Inbox.MySql</RootNamespace>
+    <PackageId>EricksonLopez.Inbox.MySql</PackageId>
+    <Description>MySQL two-phase lease-fenced consumer Inbox store for EricksonLopez.Inbox using MySqlConnector with Native AOT compatibility.</Description>
+    <PackageTags>$(CommonPackageTags);inbox;idempotency;deduplication;mysql;mysqlconnector;native-aot</PackageTags>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+</Project>

@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Represents the current processing status of an outbox message, as stored in the database.
+/// Specifies the current processing status of an outbox message, as stored in the database.
 /// </summary>
 public enum OutboxMessageStatus
 {

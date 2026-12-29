@@ -28,7 +28,7 @@ namespace EricksonLopez.Outbox;
 /// </remarks>
 public sealed class OutboxOptions
 {
-    // FIX-06: Made internal to enforce encapsulation.
+    // Made internal to enforce encapsulation.
     //
     // Root cause: exposing IServiceCollection publicly allowed callers to bypass
     // the OutboxOptions fluent API by doing options.Services.AddScoped<AnythingRandom>()
@@ -54,7 +54,7 @@ public sealed class OutboxOptions
     /// </summary>
     /// <param name="configure">The delegate used to configure the runtime options.</param>
     /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     public OutboxOptions ConfigureRuntimeOptions(Action<OutboxRuntimeOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
@@ -68,25 +68,19 @@ public sealed class OutboxOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>WARNING:</b> Exposes the underlying <see cref="IServiceCollection"/>.
-    /// End users should avoid using it directly to prevent accidental tight coupling 
-    /// to the dependency injection framework's internals.
+    /// Warning: This exposes the underlying <see cref="IServiceCollection"/>.
+    /// Application callers should avoid using it directly to prevent tight coupling
+    /// to dependency injection container internals.
     /// </para>
     /// <para>
-    /// <b>ROADMAP-v2 — Encapsulation:</b><br/>
-    /// Exposing <see cref="IServiceCollection"/> directly (even behind <c>[EditorBrowsable(Advanced)]</c>)
-    /// creates an encapsulation gap: third-party integrations could register conflicting singleton services,
-    /// override internal registrations, or introduce lifetime mismatches that are silent until runtime.
-    /// In v2.0, consider a restricted <c>OutboxServicesBuilder</c> that exposes only approved extension points:
-    /// <code>
-    /// public OutboxOptions ConfigureServices(Action&lt;OutboxServicesBuilder&gt; configure)
-    /// </code>
-    /// This is deferred to avoid a breaking change in the public API surface.
+    /// ROADMAP-v2 — Encapsulation: Exposing <see cref="IServiceCollection"/> directly (even behind <c>[EditorBrowsable(Advanced)]</c>)
+    /// allows third-party integrations to register conflicting singleton services, override internal registrations,
+    /// or introduce lifetime mismatches. Future major versions may narrow this surface to a dedicated builder.
     /// </para>
     /// </remarks>
     /// <param name="configure">The delegate that registers additional services into the underlying collection.</param>
     /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Advanced)]
     public OutboxOptions Configure(Action<IServiceCollection> configure)
     {
@@ -104,7 +98,7 @@ public sealed class OutboxOptions
     /// </remarks>
     /// <param name="serializer">The singleton serializer instance to register.</param>
     /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="serializer"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="serializer"/> is <see langword="null"/>.</exception>
     public OutboxOptions UseSerializer(IOutboxSerializer serializer)
     {
         ArgumentNullException.ThrowIfNull(serializer);
@@ -129,7 +123,7 @@ public sealed class OutboxOptions
     /// </summary>
     /// <param name="typeResolver">The singleton type resolver instance to register.</param>
     /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="typeResolver"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="typeResolver"/> is <see langword="null"/>.</exception>
     public OutboxOptions UseTypeResolver(IOutboxMessageTypeResolver typeResolver)
     {
         ArgumentNullException.ThrowIfNull(typeResolver);
@@ -156,18 +150,21 @@ public sealed class OutboxOptions
         if (retryPolicy is null)
         {
             DefaultPublisherFactory = sp => sp.GetRequiredService<TBroker>();
-            // Stryker disable once all 
             Services.TryAddSingleton<IBrokerPublisher>(sp => sp.GetRequiredService<TBroker>());
         }
         else
         {
-            var cb = circuitBreaker ?? new CircuitBreakerState();
-            DefaultPublisherFactory = sp => new RetryDispatcherInterceptor(
-                sp.GetRequiredService<TBroker>(),
-                retryPolicy,
-                cb,
-                sp.GetRequiredService<ILogger<RetryDispatcherInterceptor>>());
-            // Stryker disable once all 
+            DefaultPublisherFactory = sp =>
+            {
+                var tp = sp.GetService<TimeProvider>();
+                var cb = circuitBreaker ?? new CircuitBreakerState(5, null, tp);
+                return new RetryDispatcherInterceptor(
+                    sp.GetRequiredService<TBroker>(),
+                    retryPolicy,
+                    cb,
+                    sp.GetRequiredService<ILogger<RetryDispatcherInterceptor>>(),
+                    tp);
+            };
             Services.TryAddSingleton<IBrokerPublisher>(DefaultPublisherFactory);
         }
         return this;
@@ -180,24 +177,28 @@ public sealed class OutboxOptions
     /// <param name="retryPolicy">An optional retry policy to wrap publishing attempts.</param>
     /// <param name="circuitBreaker">An optional circuit breaker state tracker.</param>
     /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="factory"/> is <see langword="null"/>.</exception>
     public OutboxOptions UseBroker(Func<IServiceProvider, IBrokerPublisher> factory, RetryPolicy? retryPolicy = null, CircuitBreakerState? circuitBreaker = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         if (retryPolicy is null)
         {
             DefaultPublisherFactory = factory;
-            // Stryker disable once all 
             Services.TryAddSingleton(factory);
         }
         else
         {
-            var cb = circuitBreaker ?? new CircuitBreakerState();
-            DefaultPublisherFactory = sp => new RetryDispatcherInterceptor(
-                factory(sp),
-                retryPolicy,
-                cb,
-                sp.GetRequiredService<ILogger<RetryDispatcherInterceptor>>());
-            // Stryker disable once all 
+            DefaultPublisherFactory = sp =>
+            {
+                var tp = sp.GetService<TimeProvider>();
+                var cb = circuitBreaker ?? new CircuitBreakerState(5, null, tp);
+                return new RetryDispatcherInterceptor(
+                    factory(sp),
+                    retryPolicy,
+                    cb,
+                    sp.GetRequiredService<ILogger<RetryDispatcherInterceptor>>(),
+                    tp);
+            };
             Services.TryAddSingleton(DefaultPublisherFactory);
         }
         return this;
@@ -210,24 +211,28 @@ public sealed class OutboxOptions
     /// <param name="retryPolicy">An optional retry policy to wrap publishing attempts.</param>
     /// <param name="circuitBreaker">An optional circuit breaker state tracker.</param>
     /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="publisher"/> is <see langword="null"/>.</exception>
     public OutboxOptions UseBroker(IBrokerPublisher publisher, RetryPolicy? retryPolicy = null, CircuitBreakerState? circuitBreaker = null)
     {
         ArgumentNullException.ThrowIfNull(publisher);
         if (retryPolicy is null)
         {
             DefaultPublisherFactory = _ => publisher;
-            // Stryker disable once all 
             Services.TryAddSingleton(publisher);
         }
         else
         {
-            var cb = circuitBreaker ?? new CircuitBreakerState();
-            DefaultPublisherFactory = sp => new RetryDispatcherInterceptor(
-                publisher,
-                retryPolicy,
-                cb,
-                sp.GetRequiredService<ILogger<RetryDispatcherInterceptor>>());
-            // Stryker disable once all 
+            DefaultPublisherFactory = sp =>
+            {
+                var tp = sp.GetService<TimeProvider>();
+                var cb = circuitBreaker ?? new CircuitBreakerState(5, null, tp);
+                return new RetryDispatcherInterceptor(
+                    publisher,
+                    retryPolicy,
+                    cb,
+                    sp.GetRequiredService<ILogger<RetryDispatcherInterceptor>>(),
+                    tp);
+            };
             Services.TryAddSingleton(DefaultPublisherFactory);
         }
         return this;
@@ -238,7 +243,6 @@ public sealed class OutboxOptions
     /// </summary>
     /// <param name="messageTypeAlias">The alias or name of the message type.</param>
     /// <returns>A builder to specify the publisher for this route.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="messageTypeAlias"/> is <see langword="null"/></exception>
     public BrokerRouteBuilder Route(string messageTypeAlias)
     {
         return new BrokerRouteBuilder(this, messageTypeAlias);
@@ -249,7 +253,7 @@ public sealed class OutboxOptions
     /// </summary>
     /// <param name="messageTypeAliases">The message type aliases to route.</param>
     /// <returns>A builder to specify the publisher for this route group.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="messageTypeAliases"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="messageTypeAliases"/> is <see langword="null"/>.</exception>
     public BrokerRouteGroupBuilder RouteGroup(params string[] messageTypeAliases)
     {
         ArgumentNullException.ThrowIfNull(messageTypeAliases);
@@ -261,16 +265,37 @@ public sealed class OutboxOptions
     /// </summary>
     /// <param name="messageTypeAliases">The collection of message type aliases to route.</param>
     /// <returns>A builder to specify the publisher for this route group.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="messageTypeAliases"/> is <see langword="null"/></exception>
-    // Stryker disable all 
+    /// <exception cref="ArgumentNullException"><paramref name="messageTypeAliases"/> is <see langword="null"/>.</exception>
     public BrokerRouteGroupBuilder RouteGroup(IEnumerable<string> messageTypeAliases)
     {
-        // Stryker disable once all 
         ArgumentNullException.ThrowIfNull(messageTypeAliases);
-        // Stryker disable once all 
         return new BrokerRouteGroupBuilder(this, new List<string>(messageTypeAliases));
     }
-    // Stryker restore all
+
+    /// <summary>
+    /// Registers a tenant-aware destination router for isolating broker topics or queues per tenant.
+    /// </summary>
+    /// <typeparam name="TRouter">The <see cref="MultiTenancy.ITenantBrokerRouter"/> implementation type.</typeparam>
+    /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
+    public OutboxOptions UseTenantBrokerRouter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TRouter>()
+        where TRouter : class, MultiTenancy.ITenantBrokerRouter
+    {
+        Services.TryAddSingleton<MultiTenancy.ITenantBrokerRouter, TRouter>();
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a singleton tenant-aware destination router instance for isolating broker topics or queues per tenant.
+    /// </summary>
+    /// <param name="router">The router instance.</param>
+    /// <returns>The current <see cref="OutboxOptions"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="router"/> is <see langword="null"/>.</exception>
+    public OutboxOptions UseTenantBrokerRouter(MultiTenancy.ITenantBrokerRouter router)
+    {
+        ArgumentNullException.ThrowIfNull(router);
+        Services.TryAddSingleton<MultiTenancy.ITenantBrokerRouter>(router);
+        return this;
+    }
 }
 
 

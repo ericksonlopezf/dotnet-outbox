@@ -30,6 +30,7 @@ public static class MariaDbTestDatabase
                 deliver_at DATETIME(6),
                 state INT NOT NULL,
                 retry_count INT NOT NULL DEFAULT 0,
+                fencing_token BIGINT NOT NULL DEFAULT 0,
                 owner_id VARCHAR(255),
                 error LONGTEXT
             );
@@ -49,13 +50,6 @@ public static class MariaDbTestDatabase
                 last_error LONGTEXT
             );
 
-            CREATE TABLE IF NOT EXISTS {tableName}_idempotency (
-                message_id VARCHAR(36) NOT NULL,
-                consumer_id VARCHAR(255) NOT NULL,
-                processed_at DATETIME(6) NOT NULL,
-                PRIMARY KEY (message_id, consumer_id)
-            );
-
             CREATE DATABASE IF NOT EXISTS custom_schema;
 
             CREATE TABLE IF NOT EXISTS `custom_schema`.`{tableName}_dead_letters` (
@@ -73,18 +67,9 @@ public static class MariaDbTestDatabase
                 last_error LONGTEXT
             );
 
-            CREATE TABLE IF NOT EXISTS `custom_schema`.`{tableName}_idempotency` (
-                message_id VARCHAR(36) NOT NULL,
-                consumer_id VARCHAR(255) NOT NULL,
-                processed_at DATETIME(6) NOT NULL,
-                PRIMARY KEY (message_id, consumer_id)
-            );
-
             DELETE FROM {tableName};
             DELETE FROM {tableName}_dead_letters;
-            DELETE FROM {tableName}_idempotency;
             DELETE FROM `custom_schema`.`{tableName}_dead_letters`;
-            DELETE FROM `custom_schema`.`{tableName}_idempotency`;
         ";
 
         await connection.ExecuteAsync(schema);

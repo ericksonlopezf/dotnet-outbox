@@ -23,33 +23,24 @@ namespace EricksonLopez.Outbox;
 ///       .StoreAsync(ct);
 /// </code>
 /// <para>
-/// <b>Design note — sealed and not interface-based:</b><br/>
-/// <see cref="OutboxMessageBuilder{TMessage}"/> is intentionally <c>sealed</c> and is not backed by
-/// a public interface. This design:
-/// <list type="bullet">
-///   <item><description>Eliminates virtual dispatch in the fluent call chain (zero overhead).</description></item>
-///   <item><description>Allows the internal constructor to guarantee invariants (e.g., <c>_outbox</c> is never null).</description></item>
-///   <item><description>Ensures NativeAOT trimming can see all usage through the concrete type.</description></item>
-/// </list>
-/// If you need to decorate or mock the builder in tests, use <see cref="EricksonLopez.Outbox.Testing.InMemoryOutboxStore"/>
-/// or <see cref="EricksonLopez.Outbox.Testing.FakeOutboxDispatcher"/> instead, which capture messages without
-/// going through the real storage path.
+/// Design note: <see cref="OutboxMessageBuilder{TMessage}"/> is intentionally <see langword="sealed"/> and is not backed by
+/// a public interface to eliminate virtual dispatch in the fluent call chain, enforce construction invariants,
+/// and preserve NativeAOT trimming visibility. For test doubles, use <c>InMemoryOutboxStore</c> or
+/// <c>FakeOutboxDispatcher</c> from <c>EricksonLopez.Outbox.Testing</c>.
 /// </para>
 /// <para>
-/// <b>Scheduling (<c>deliver_at</c>) edge case:</b><br/>
-/// When using <see cref="WithDelay"/> or <see cref="WithDeliverAt"/>, ensure the scheduled time does not
-/// reach or exceed <c>now + OutboxRuntimeOptions.MaxMessageAge</c>. If it does,
-/// <see cref="StoreAsync"/> will throw <see cref="ArgumentOutOfRangeException"/> at the moment of
-/// storage to prevent silent message loss. Increase <c>OutboxRuntimeOptions.MaxMessageAge</c>
-/// to accommodate long-horizon scheduling. See <see cref="IOutboxRepository.FetchPendingAsync"/> for details.
+/// Scheduling (<c>deliver_at</c>) limit: when using <see cref="WithDelay"/> or <see cref="WithDeliverAt"/>, ensure the scheduled time
+/// remains before the <see cref="OutboxRuntimeOptions.MaxMessageAge"/> deadline; otherwise,
+/// <see cref="StoreAsync"/> throws <see cref="ArgumentOutOfRangeException"/> to prevent silent message expiration.
 /// </para>
 /// </remarks>
 /// <typeparam name="TMessage">The type of the message being enriched.</typeparam>
 public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage : notnull
 {
-    private bool _disposed;
+    private int _disposed;
     private readonly IOutbox _outbox;
     private readonly TMessage _message;
+    private readonly TimeProvider _timeProvider;
     private IOutboxTransactionContext? _transaction;
     private bool _hasTransaction;
     private DateTimeOffset? _deliverAt;
@@ -57,16 +48,20 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     private int _headerCount;
     private string? _correlationId;
     private string? _causationId;
+    private string? _tenantId;
+    private string? _companyId;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OutboxMessageBuilder{TMessage}"/> class.
     /// </summary>
     /// <param name="outbox">The outbox instance to use for persistence.</param>
     /// <param name="message">The message payload to be enriched and stored.</param>
-    internal OutboxMessageBuilder(IOutbox outbox, TMessage message)
+    /// <param name="timeProvider">Optional deterministic time provider.</param>
+    internal OutboxMessageBuilder(IOutbox outbox, TMessage message, TimeProvider? timeProvider = null)
     {
         _outbox = outbox;
         _message = message;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _transaction = default;
         _hasTransaction = false;
         _deliverAt = null;
@@ -74,6 +69,8 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
         _headerCount = 0;
         _correlationId = null;
         _causationId = null;
+        _tenantId = null;
+        _companyId = null;
     }
 
     /// <summary>
@@ -89,6 +86,21 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     }
 
     /// <summary>
+    /// Associates the active ambient transaction from <paramref name="accessor"/> with the outbox message, failing closed if no ambient transaction is active.
+    /// </summary>
+    /// <param name="accessor">The ambient transaction context accessor.</param>
+    /// <returns>The current <see cref="OutboxMessageBuilder{TMessage}"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="accessor"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">No active ambient outbox transaction context is registered in the current execution flow.</exception>
+    public OutboxMessageBuilder<TMessage> WithAmbientTransaction(IOutboxTransactionContextAccessor accessor)
+    {
+        ArgumentNullException.ThrowIfNull(accessor);
+        var current = accessor.Current
+            ?? throw new InvalidOperationException("No active ambient outbox transaction context is registered in the current execution flow.");
+        return WithTransaction(current);
+    }
+
+    /// <summary>
     /// Schedules the message for dispatching after the specified time delay.
     /// </summary>
     /// <remarks>
@@ -99,7 +111,7 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     /// <returns>The current <see cref="OutboxMessageBuilder{TMessage}"/> instance for method chaining.</returns>
     public OutboxMessageBuilder<TMessage> WithDelay(TimeSpan delay)
     {
-        _deliverAt = DateTimeOffset.UtcNow.Add(delay);
+        _deliverAt = _timeProvider.GetUtcNow().Add(delay);
         return this;
     }
 
@@ -126,10 +138,13 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     /// <param name="key">The key identifying the header.</param>
     /// <param name="value">The value of the header.</param>
     /// <returns>The current <see cref="OutboxMessageBuilder{TMessage}"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The builder has already been disposed or stored.</exception>
     public OutboxMessageBuilder<TMessage> WithHeader(string key, string value)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(value);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         _headersArray ??= ArrayPool<MetadataEntry>.Shared.Rent(8);
 
@@ -172,10 +187,27 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     /// </summary>
     /// <param name="tenantId">The tenant identifier to assign.</param>
     /// <returns>The current <see cref="OutboxMessageBuilder{TMessage}"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The builder has already been disposed or stored.</exception>
     public OutboxMessageBuilder<TMessage> WithTenantId(string tenantId)
     {
         ArgumentNullException.ThrowIfNull(tenantId);
+        _tenantId = tenantId;
         return WithHeader("x-tenant-id", tenantId);
+    }
+
+    /// <summary>
+    /// Sets the holding company / organization unit identifier for 1:N multi-company Row-Level Security rehydration.
+    /// </summary>
+    /// <param name="companyId">The company identifier to assign.</param>
+    /// <returns>The current <see cref="OutboxMessageBuilder{TMessage}"/> instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="companyId"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The builder has already been disposed or stored.</exception>
+    public OutboxMessageBuilder<TMessage> WithCompanyId(string companyId)
+    {
+        ArgumentNullException.ThrowIfNull(companyId);
+        _companyId = companyId;
+        return WithHeader("x-company-id", companyId);
     }
 
     /// <summary>
@@ -183,38 +215,18 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>ISSUE-API1 FIX — You do NOT need to call <c>Dispose()</c> or use a <c>using</c> statement.</b>
-    /// </para>
-    /// <para>
-    /// The fluent pattern is designed for safe single-use:
-    /// <code>
-    /// await outbox.Publish(ev).WithTransaction(tx).WithHeader("k","v").StoreAsync(ct);
-    /// // ↑ No 'using' needed — StoreAsync auto-disposes the pooled headers array.
-    /// </code>
-    /// </para>
-    /// <para>
-    /// <see cref="Dispose"/> is still implemented as a safety net for the rare case where a builder
-    /// is constructed but <see cref="StoreAsync"/> is never called (e.g., an exception is thrown
-    /// between <c>WithHeader()</c> and <c>StoreAsync()</c>). In that case, calling <c>Dispose()</c>
-    /// or using <c>using var builder = outbox.Publish(ev)</c> prevents an <see cref="ArrayPool{T}"/>
-    /// leak from the rented headers array.
-    /// </para>
-    /// <para>
-    /// Both paths inside <see cref="StoreAsync"/> handle disposal automatically:
-    /// <list type="bullet">
-    ///   <item>Fast path (no headers/metadata): <c>_headersArray</c> is <see langword="null"/>, nothing to release.</item>
-    ///   <item>Slow path (<see cref="StoreWithMetadataAsync"/>): <c>finally { Dispose(); }</c> always releases the rented array.</item>
-    /// </list>
+    /// Callers do not need to call <see cref="Dispose()"/> manually when calling <see cref="StoreAsync"/>,
+    /// because both the fast path and metadata path return any pooled header arrays automatically.
     /// </para>
     /// </remarks>
     public void Dispose()
     {
-        _disposed = true;
+        Interlocked.Exchange(ref _disposed, 1);
 
-        if (_headersArray is not null)
+        var headers = Interlocked.Exchange(ref _headersArray, null);
+        if (headers is not null)
         {
-            ArrayPool<MetadataEntry>.Shared.Return(_headersArray, clearArray: true);
-            _headersArray = null;
+            ArrayPool<MetadataEntry>.Shared.Return(headers, clearArray: true);
         }
     }
 
@@ -222,20 +234,16 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     /// Persists the enriched message atomically within the configured transaction context.
     /// </summary>
     /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
-    /// <returns>A <see cref="ValueTask"/> representing the asynchronous storage operation.</returns>
-    /// <exception cref="ObjectDisposedException">Thrown if the builder has already been disposed (e.g., by a previous call to <see cref="StoreAsync"/> or an early <see cref="Dispose"/>).</exception>
-    /// <exception cref="InvalidOperationException">Thrown if a transaction context was not bound via <see cref="WithTransaction"/> prior to calling <see cref="StoreAsync"/>.</exception>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) storage operation.</returns>
+    /// <exception cref="ObjectDisposedException">The builder has already been disposed (for example, by a previous call to <see cref="StoreAsync"/> or <see cref="Dispose()"/>).</exception>
+    /// <exception cref="InvalidOperationException">No transaction context was bound via <see cref="WithTransaction"/> or <see cref="WithAmbientTransaction"/> prior to calling <see cref="StoreAsync"/>.</exception>
     public ValueTask StoreAsync(CancellationToken cancellationToken = default)
     {
-#if NET7_0_OR_GREATER
-        ObjectDisposedException.ThrowIf(_disposed, this);
-#else
-        if (_disposed) throw new ObjectDisposedException(nameof(OutboxMessageBuilder<TMessage>));
-#endif
+        ObjectDisposedException.ThrowIf(Interlocked.Exchange(ref _disposed, 1) != 0, this);
 
         if (!_hasTransaction)
         {
-            // P2-FIX: Dispose before throwing to return any pooled _headersArray back to ArrayPool.
+            // -FIX: Dispose before throwing to return any pooled _headersArray back to ArrayPool.
             // Without this, a caller who added headers via WithHeader() but forgot to call
             // WithTransaction() would leak the rented array from ArrayPool.Shared.
             Dispose();
@@ -249,9 +257,9 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
             _causationId ??= System.Diagnostics.Activity.Current.SpanId.ToString();
         }
 
-        // Fast-path optimization for zero allocations
-        if (_headerCount == 0 && _deliverAt is null && _correlationId is null && _causationId is null)
+        if (_headerCount == 0 && _deliverAt is null && _correlationId is null && _causationId is null && _tenantId is null && _companyId is null)
         {
+            Dispose();
             return _outbox.StoreAsync(_message, _transaction!, cancellationToken);
         }
 
@@ -262,7 +270,7 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
     {
         try
         {
-            // P1-3 FIX: Pass ReadOnlyMemory directly instead of allocating a new array.
+            // Pass ReadOnlyMemory directly instead of allocating a new array.
             // The pooled _headersArray is sliced to exact count — zero intermediate allocation.
             ReadOnlyMemory<MetadataEntry> entriesMemory = default;
             if (_headersArray is not null)
@@ -274,6 +282,8 @@ public sealed class OutboxMessageBuilder<TMessage> : IDisposable where TMessage 
                 correlationId: _correlationId,
                 causationId: _causationId,
                 messageType: null,
+                tenantId: _tenantId,
+                companyId: _companyId,
                 entries: entriesMemory);
 
             await _outbox.StoreAsync(

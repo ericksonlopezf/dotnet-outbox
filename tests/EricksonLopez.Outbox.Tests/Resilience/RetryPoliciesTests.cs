@@ -241,4 +241,22 @@ public sealed class RetryPoliciesTests
 
         extremeJitterPolicy.GetNextDelay(1)!.Value.Should().Be(TimeSpan.Zero);
     }
+
+    [Fact]
+    public void ExponentialAndJitterPolicies_WithHighAttemptCount_ClampWithoutOverflowException()
+    {
+        var expRetry = new ExponentialBackoffRetryPolicy(TimeSpan.FromSeconds(1), MaxAttempts: 100, Factor: 2.0, MaxDelay: null);
+        var delay1 = expRetry.GetNextDelay(60);
+        delay1.Should().NotBeNull();
+        delay1!.Value.Should().BeLessThanOrEqualTo(TimeSpan.FromHours(24));
+
+        var jitterRetry = new JitterRetryPolicy(TimeSpan.FromSeconds(1), MaxAttempts: 100, Factor: 2.0, MaxDelay: null);
+        var delay2 = jitterRetry.GetNextDelay(60);
+        delay2.Should().NotBeNull();
+        delay2!.Value.Should().BeLessThanOrEqualTo(TimeSpan.FromHours(24));
+
+        var legacyPolicy = new ExponentialBackoffPolicy(maxAttempts: 100, initialDelayMs: 1000);
+        var delay3 = legacyPolicy.GetNextDelay(60);
+        delay3.Should().BeLessThanOrEqualTo(TimeSpan.FromHours(24));
+    }
 }

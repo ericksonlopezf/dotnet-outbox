@@ -8,7 +8,6 @@ using AwesomeAssertions;
 using EricksonLopez.Outbox.Hosting;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Testing;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -354,6 +353,58 @@ public class OutboxCleanupServiceTests
 
         options.Enabled.Should().BeTrue();
         options.RetentionPeriod.Should().Be(TimeSpan.FromDays(14));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenPurgedEqualsBatchSize_DrainsMultipleBatchesWithinSingleCycle()
+    {
+        var repository = Substitute.For<IOutboxRepository>();
+        int callCount = 0;
+        var drainedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        repository.PurgeDispatchedMessagesAsync(Arg.Any<DateTimeOffset>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                int current = Interlocked.Increment(ref callCount);
+                if (current < 3)
+                {
+                    return new ValueTask<int>(100); // Full batch -> continue draining
+                }
+
+                drainedTcs.TrySetResult(true);
+                return new ValueTask<int>(25); // Partial batch -> stop draining cycle
+            });
+
+        var services = new ServiceCollection();
+        services.AddScoped<IOutboxRepository>(_ => repository);
+        var sp = services.BuildServiceProvider();
+
+        var options = Options.Create(new OutboxCleanupOptions
+        {
+            Enabled = true,
+            CleanupInterval = TimeSpan.FromMinutes(10),
+            RetentionPeriod = TimeSpan.FromDays(1),
+            BatchSize = 100
+        });
+
+        var fakeTime = new FakeTimeProvider();
+        var service = new OutboxCleanupService(sp, options, NullLogger<OutboxCleanupService>.Instance, fakeTime);
+
+        using var cts = new CancellationTokenSource();
+        await service.StartAsync(cts.Token);
+        await Task.Delay(30);
+
+        // Trigger the cleanup cycle
+        fakeTime.Advance(TimeSpan.FromMinutes(10));
+        await Task.Delay(30);
+        fakeTime.Advance(TimeSpan.FromMilliseconds(50));
+        await Task.Delay(30);
+        fakeTime.Advance(TimeSpan.FromMilliseconds(50));
+
+        await drainedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        callCount.Should().Be(3);
+
+        await service.StopAsync(CancellationToken.None);
     }
 }
 

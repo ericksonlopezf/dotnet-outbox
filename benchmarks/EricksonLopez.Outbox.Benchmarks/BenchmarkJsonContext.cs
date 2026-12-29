@@ -3,10 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace EricksonLopez.Outbox.Benchmarks;
 
-/// <summary>
-/// JSON context for benchmarks — manually declared because the [OutboxMessage] source generator
-/// cannot emit a partial JsonSerializerContext that STJ's generator completes cross-generator.
-/// </summary>
 [JsonSourceGenerationOptions(
     WriteIndented = false,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,

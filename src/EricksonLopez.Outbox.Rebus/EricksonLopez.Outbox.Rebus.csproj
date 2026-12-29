@@ -4,9 +4,9 @@
   <PropertyGroup>
     <Description>[INTEROP / COMPATIBILITY BRIDGE] Rebus integration for EricksonLopez.Outbox. Provides reliable transactional outbox publishing within Rebus pipelines.</Description>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;rebus;service-bus;message-bus;publish-subscribe</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <!-- Rebus relies on runtime reflection and dynamic handler resolution; AOT is not supported -->
+    <!-- EX-AOT-PARTIAL: Rebus relies on runtime reflection and dynamic handler resolution; AOT is not supported -->
     <IsAotCompatible>false</IsAotCompatible>
     <IsTrimmable>false</IsTrimmable>
     <EnableTrimAnalyzer>false</EnableTrimAnalyzer>

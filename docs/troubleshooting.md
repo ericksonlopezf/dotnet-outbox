@@ -12,7 +12,7 @@ This scenario, known as the **Dual-Write Problem**, is dangerous. If your applic
 
 Message brokers (Kafka, RabbitMQ) promise at-least-once delivery, which means duplicates are inevitable during network partitions. If a consumer receives `OrderCreated(Id: 10)` twice, it could charge the customer twice.
 
-`IInboxIdempotencyChecker.ShouldProcessAsync()` attempts to insert the message ID into the database. The first time it succeeds (`true`). The second time, the insert fails (UNIQUE constraint violation) and the method returns `false`, telling you to skip the duplicate safely.
+`IInboxStore.TryClaimAsync()` atomically claims an `InProgress` lease (`InboxClaimResult.Claimed`) before the handler executes and `CompleteAsync()` finalizes it. Duplicate deliveries return `AlreadyCompleted` (skip safely) or `AlreadyInProgress` (requeue via `InboxMessageInProgressException`).
 
 ### What happens if my database goes down?
 
@@ -29,7 +29,7 @@ Yes, fully. The library uses:
 - `System.Text.Json` source generators for AOT-compatible serialization
 - `readonly record struct` and `ref struct` types to avoid boxing
 
-100% compatible with Trimmed and Ahead-Of-Time (AOT) compilation on .NET 8+.
+100% compatible with Trimmed and Ahead-Of-Time (AOT) compilation on .NET 10.
 
 ### Which databases are supported?
 

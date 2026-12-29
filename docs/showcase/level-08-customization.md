@@ -306,6 +306,9 @@ Before exceptions are stored in the `last_error` column of the DLQ or logged, yo
 ```csharp
 using EricksonLopez.Outbox.Diagnostics;
 
+// Register as Singleton:
+services.AddSingleton<IErrorSanitizer, CustomErrorSanitizer>();
+
 public sealed class CustomErrorSanitizer : IErrorSanitizer
 {
     public string Sanitize(Exception exception)
@@ -317,9 +320,6 @@ public sealed class CustomErrorSanitizer : IErrorSanitizer
         return text.Length > 4000 ? text[..4000] : text;
     }
 }
-
-// Register as Singleton:
-services.AddSingleton<IErrorSanitizer, CustomErrorSanitizer>();
 ```
 
 ---
@@ -485,7 +485,7 @@ options.UseTypeResolver(resolver);
 using EricksonLopez.Outbox;
 
 // The consumer ID reserved for the outbox dispatcher's internal deduplication.
-// DO NOT use this as your own consumerId in IInboxIdempotencyChecker calls.
+// DO NOT use this as your own consumerId in IIdempotencyChecker / IInboxStore calls.
 string reservedId = OutboxConstants.DispatcherConsumerId; // "outbox-dispatcher"
 
 // Correct: always use a unique, service-scoped consumer ID:
@@ -493,49 +493,38 @@ private const string MyConsumerId = "my-service.my-handler"; // ✅
 // private const string BadId = OutboxConstants.DispatcherConsumerId; // ❌ collision risk
 ```
 
-### `IInboxIdempotencyChecker` — Full API
+### `IIdempotencyChecker` & `IInboxConsumerFilter` — Dual-Family Inbox API
 
-The idempotency checker has two methods with distinct use cases:
+The standalone `EricksonLopez.Inbox` package exposes two-phase claim/complete/fail idempotency via `IIdempotencyChecker` and middleware extensibility via `IInboxConsumerFilter`:
 
 ```csharp
-using EricksonLopez.Outbox.Idempotency;
-using EricksonLopez.Outbox.Persistence;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
 
-// ShouldProcessAsync — recommended for most consumers:
-// Atomically inserts (messageId, consumerId) using ON CONFLICT DO NOTHING.
-// Returns true if the record was inserted (=first time seen).
-// Returns false if the record already exists (=duplicate, skip).
-bool shouldProcess = await _inbox.ShouldProcessAsync(
+// ExecuteIdempotentlyAsync — recommended two-phase claim + atomic transaction flow:
+// Phase 1: TryClaimAsync inserts/claims (messageId, consumerId, InProgress, claimLease).
+// Phase 2: Executes handler inside txContext, then marks Completed (or releases lease on failure).
+bool executed = await checker.ExecuteIdempotentlyAsync(
     messageId: evt.MessageId,
     consumerId: "billing-service.order-handler",
-    transaction: txContext,
-    cancellationToken: ct);
+    action: async ct => await ProcessOrderAsync(evt, ct),
+    transaction: inboxTxContext,
+    cancellationToken: cancellationToken);
 
-if (!shouldProcess) return; // Duplicate — safe to ignore
-
-// ShouldSkipAsync — alternative for when you check BEFORE starting a transaction:
-// Returns true if the message was already processed (should skip).
-// Returns false if the message is new (should process).
-bool alreadyProcessed = await _inbox.ShouldSkipAsync(
-    messageId: Guid.Parse(evt.MessageId),
-    transaction: txContext,
+// HasProcessedAsync — query check without claiming:
+bool alreadyCompleted = await checker.HasProcessedAsync(
+    messageId: evt.MessageId,
     consumerId: "billing-service.order-handler",
-    cancellationToken: ct);
-
-if (alreadyProcessed) return; // Already done — skip
+    cancellationToken: cancellationToken);
 ```
 
-| Method | Signature | Returns `true` when... |
+| Member | Signature | Behavior |
 |---|---|---|
-| `ShouldProcessAsync` | `(string messageId, string consumerId, IOutboxTransactionContext, ct)` | Record **was inserted** (new message — proceed) |
-| `ShouldSkipAsync` | `(Guid messageId, IOutboxTransactionContext, string consumerId, ct)` | Record **already exists** (duplicate — skip) |
-
-> [!CAUTION]
-> **`ShouldProcessAsync`** and **`ShouldSkipAsync`** have **opposite return semantics**:
-> - `ShouldProcessAsync` → `true` = **process** the message
-> - `ShouldSkipAsync` → `true` = **skip** the message (it was already processed)
->
-> Choose one style and use it consistently throughout your codebase to avoid logic inversions.
+| `ExecuteIdempotentlyAsync` | `(string messageId, string consumerId, Func<CancellationToken, Task> action, IInboxTransactionContext? tx, CancellationToken ct)` | Returns `true` if claimed and executed; `false` if already `Completed`; throws `InboxMessageInProgressException` if leased concurrently by another worker. |
+| `HasProcessedAsync` | `(string messageId, string consumerId, CancellationToken ct)` | Returns `true` only if the entry status is `InboxEntryStatus.Completed`. |
+| `IInboxConsumerFilter` | `InvokeAsync(InboxConsumerContext, Func<Task>, CancellationToken)` | Interceptor seam for pre/post consumer telemetry, tenant restoration, or policy enforcement. |
 
 ---
 
@@ -561,46 +550,30 @@ public interface ITenantBrokerRouter
 **Example implementation** (tenant prefix routing):
 
 ```csharp
+// Registration (type declarations must follow top-level statements):
+services.AddSingleton<ITenantBrokerRouter, TenantPrefixBrokerRouter>();
+
 public sealed class TenantPrefixBrokerRouter : ITenantBrokerRouter
 {
-    // Routes: e.g., "acme" + "order.created.v1" → "acme.order.created.v1"
+    // Routes: e.g., "acme" + "order.created.v1" -> "acme.order.created.v1"
     public string ResolveDestination(string? tenantId, string baseDestination, string messageType)
         => tenantId is null ? baseDestination : $"{tenantId}.{messageType}";
 }
-
-// Registration:
-services.AddSingleton<ITenantBrokerRouter, TenantPrefixBrokerRouter>();
 ```
 
-### `ITenantConnectionResolver` — Tenant-Aware Database Connection
+### `OutboxDispatchTenantContext` & `IOutboxDispatchContextAccessor` — Async-Local Dispatch Tenant Context
+
+> [!NOTE]
+> The legacy `ITenantConnectionResolver` contract was removed in `v4.0.0`. Instead of injecting per-tenant connection factories into storage repositories, PostgreSQL multi-tenancy flows through `UseRlsAwarePostgreSql(...)` (setting PostgreSQL RLS GUCs on connections), while custom broker publishers inspect ambient tenant context via `IOutboxDispatchContextAccessor` and `OutboxDispatchTenantContext.Push(tenantId)`.
 
 ```csharp
-public interface ITenantConnectionResolver
+using EricksonLopez.Outbox.Dispatcher;
+
+// During dispatch, push tenant context inside custom publishers/middleware:
+using (OutboxDispatchTenantContext.Push("tenant-acme"))
 {
-    // Resolves the DB connection string or schema for a specific tenant.
-    // Use in schema-per-tenant or DB-per-tenant deployment patterns.
-    ValueTask<string> ResolveConnectionStringAsync(string tenantId, CancellationToken cancellationToken = default);
+    // Ambient tenant is visible to downstream dependencies via IOutboxDispatchContextAccessor
 }
-```
-
-**Example implementation** (configuration-based):
-
-```csharp
-public sealed class TenantConnectionResolver : ITenantConnectionResolver
-{
-    private readonly IConfiguration _config;
-    public TenantConnectionResolver(IConfiguration config) => _config = config;
-
-    public ValueTask<string> ResolveConnectionStringAsync(string tenantId, CancellationToken ct)
-    {
-        var cs = _config[$"Tenants:{tenantId}:ConnectionString"]
-            ?? throw new InvalidOperationException($"No connection string for tenant '{tenantId}'.");
-        return ValueTask.FromResult(cs);
-    }
-}
-
-// Registration:
-services.AddScoped<ITenantConnectionResolver, TenantConnectionResolver>();
 ```
 
 ### Enriching Messages with Tenant ID (`WithTenantId`)
@@ -609,22 +582,22 @@ Messages are tagged with the tenant identifier at the producer side using the `O
 
 ```csharp
 // WithTenantId() is a convenience shortcut that adds the reserved header "x-tenant-id":
-await outbox.Publish(new OrderCreatedEvent(...))
+await outbox.Publish(new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), 99.99m, DateTimeOffset.UtcNow))
     .WithTransaction(tx.ToOutboxContext())
-    .WithTenantId(currentTenantId)   // → adds header "x-tenant-id" = currentTenantId
+    .WithTenantId(currentTenantId)   // -> adds header "x-tenant-id" = currentTenantId
     .StoreAsync(ct);
 
 // Equivalent to:
-await outbox.Publish(new OrderCreatedEvent(...))
+await outbox.Publish(new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), 99.99m, DateTimeOffset.UtcNow))
     .WithTransaction(tx.ToOutboxContext())
     .WithHeader("x-tenant-id", currentTenantId)
     .StoreAsync(ct);
 ```
 
-When the message is dispatched, `ITenantBrokerRouter.ResolveDestination()` receives the `x-tenant-id` header value and produces the final routing destination.
+When the message is dispatched, `ITenantBrokerRouter.ResolveDestination()` receives the `x-tenant-id` header value and produces the final routing destination (see `Levels/Level08_ExtensibilityAndPipeline.cs`).
 
 > [!IMPORTANT]
-> `ITenantBrokerRouter` and `ITenantConnectionResolver` are **contracts you implement** — the library does not provide default implementations. They are resolved from DI when registered. If neither is registered, the dispatcher uses the standard routing (default broker / `Route()` configuration).
+> `ITenantBrokerRouter` is a **contract you implement** — the library does not provide a default opinionated routing policy. When registered in DI, the dispatcher invokes it during dispatch; otherwise default routing (`Route()` / default broker) is used.
 
 ---
 

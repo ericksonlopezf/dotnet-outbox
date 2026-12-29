@@ -9,11 +9,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Sample.OrderService.Infrastructure.Customization;
 
-/// <summary>
-/// Showcase Middleware 1: Telemetry
-/// Demonstrates the "Observe-and-Pass-Through" pattern.
-/// Measures the exact execution time of a dispatch.
-/// </summary>
 public sealed class TelemetryOutboxMiddleware : IOutboxMiddleware
 {
     private readonly ILogger<TelemetryOutboxMiddleware> _logger;
@@ -23,7 +18,6 @@ public sealed class TelemetryOutboxMiddleware : IOutboxMiddleware
         _logger = logger;
     }
 
-    /// <inheritdoc/>
     public async ValueTask<DispatchResult> InvokeAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

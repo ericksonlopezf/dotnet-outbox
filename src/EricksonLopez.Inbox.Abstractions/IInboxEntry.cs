@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Inbox;
 
 /// <summary>
-/// Represents an entry in the consumer inbox for deduplication and idempotency tracking.
+/// Represents an entry in the consumer inbox for two-phase deduplication and idempotency tracking.
 /// </summary>
 public interface IInboxEntry
 {
@@ -19,7 +19,17 @@ public interface IInboxEntry
     string ConsumerName { get; }
 
     /// <summary>
-    /// Gets the timestamp when the message was processed.
+    /// Gets the timestamp when the message was claimed or completed.
     /// </summary>
     DateTimeOffset ProcessedAt { get; }
+
+    /// <summary>
+    /// Gets the lifecycle status of the inbox entry.
+    /// </summary>
+    InboxEntryStatus Status { get; }
+
+    /// <summary>
+    /// Gets the UTC expiration timestamp of the active <see cref="InboxEntryStatus.InProgress"/> lease, or <see langword="null"/> once completed.
+    /// </summary>
+    DateTimeOffset? LockedUntil { get; }
 }

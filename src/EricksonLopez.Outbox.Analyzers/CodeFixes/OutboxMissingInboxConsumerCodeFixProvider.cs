@@ -31,18 +31,29 @@ public sealed class OutboxMissingInboxConsumerCodeFixProvider : CodeFixProvider
     /// <inheritdoc/>
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = (await context.Document.GetSyntaxRootAsync(context.CancellationToken))!;
-
         var diagnostic = context.Diagnostics[0];
-        var diagnosticSpan = diagnostic.Location.SourceSpan;
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return;
+        }
 
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return;
+        }
+
+        var diagnosticSpan = diagnostic.Location.SourceSpan;
         var typeDecl = root.FindToken(diagnosticSpan.Start)
             .Parent?
             .AncestorsAndSelf()
             .OfType<TypeDeclarationSyntax>()
             .FirstOrDefault();
 
-        if (typeDecl is null) return;
+        if (typeDecl is null)
+        {
+            return;
+        }
 
         context.RegisterCodeFix(
             CodeAction.Create(
@@ -57,10 +68,10 @@ public sealed class OutboxMissingInboxConsumerCodeFixProvider : CodeFixProvider
         TypeDeclarationSyntax typeDecl,
         CancellationToken ct)
     {
-        var root = (await document.GetSyntaxRootAsync(ct))!;
+        var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
 
         var attribute = SyntaxFactory.Attribute(
-            SyntaxFactory.ParseName("EricksonLopez.Outbox.Contracts.InboxConsumer"));
+            SyntaxFactory.ParseName("EricksonLopez.Inbox.InboxConsumer"));
 
         var attributeList = SyntaxFactory.AttributeList(
             SyntaxFactory.SeparatedList(new[] { attribute }));

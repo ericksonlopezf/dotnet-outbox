@@ -27,7 +27,6 @@ public class SqlServerOutboxSetupTests
         var provider = services.BuildServiceProvider();
         provider.GetRequiredService<Func<IDbConnection>>().Should().NotBeNull();
         provider.GetRequiredService<IOutboxRepository>().Should().BeOfType<SqlServerOutboxRepository>();
-        provider.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<SqlServerIdempotencyRepository>();
         provider.GetRequiredService<IDeadLetterRepository>().Should().BeOfType<SqlServerDeadLetterRepository>();
     }
 

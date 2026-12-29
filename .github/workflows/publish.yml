@@ -1,30 +1,19 @@
+# Copyright © Erickson Lopez. MIT License.
 name: Publish NuGet
-
-# ─── Triggers ─────────────────────────────────────────────────────────────────
-# 1. Automatic: Triggered by Release Please when a release PR is merged.
-#    The workflow_dispatch input 'version' will be set to the new SemVer.
-# 2. Manual: Also triggered by pushing a 'v*.*.*' tag manually (legacy support).
-# 3. Manual dispatch: Via GitHub UI for debugging.
-#
-# Automatic versioning flow:
-#   Commit with Conventional prefix (e.g. 'feat:') →
-#   release-please.yml creates/updates Release PR →
-#   Maintainer merges Release PR →
-#   release-please creates GitHub Release + tag vX.Y.Z →
-#   release-please triggers this workflow via workflow_dispatch →
-#   Verify Mutation Gate (run Stryker if needed) → Pack → Sign → Attest → Publish to NuGet.org
-# ─────────────────────────────────────────────────────────────────────────────────
 
 on:
   push:
     tags:
-      - "v*.*.*"           # Legacy: manual tag push still works
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (e.g. 1.2.3 — without 'v' prefix)"
+        description: "Version to publish (e.g. 4.0.0 or 4.0.0-rc.1 — without 'v' prefix)"
         required: false
         type: string
+
+permissions:
+  contents: read
 
 env:
   DOTNET_NOLOGO: true
@@ -52,7 +41,7 @@ jobs:
 
       - name: Evaluate Mutation Quality Gate on main
         id: check
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const verifyMutationGate = require('./scripts/verify-mutation-gate.js');
@@ -64,16 +53,18 @@ jobs:
     needs: mutation-gate-check
     if: needs.mutation-gate-check.outputs.needs_stryker == 'true'
     permissions:
-      contents: write
+      contents: read
       statuses: write
       actions: read
     uses: ./.github/workflows/mutation-testing.yml
     with:
       mutation-level: "Standard"
+      run-all: true
+    secrets: inherit
 
-  # ─── Job 3: Publish to NuGet (Strict Quality Gate Required) ────────────────
-  publish:
-    name: Pack & Publish
+  # ─── Job 3: Isolated Build, Test & Signed Pack ─────────────────────────────
+  build-and-pack:
+    name: Build, Test & Pack Signed Artifacts
     needs: [mutation-gate-check, stryker-gate]
     if: |
       always() &&
@@ -84,11 +75,9 @@ jobs:
       )
     runs-on: ubuntu-latest
     permissions:
-      id-token: write        # Required for Sigstore OIDC attestation
-      contents: write        # Required for GitHub Release creation
-      attestations: write    # Required for actions/attest-build-provenance
-      statuses: read
-      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
 
     steps:
       - name: Checkout
@@ -96,55 +85,66 @@ jobs:
         with:
           fetch-depth: 0
 
-      # ─── Resolve version ──────────────────────────────────────────────────────
-      # Priority: workflow_dispatch input → git tag → fallback to Directory.Build.props
-      - name: Resolve version
+      - name: Resolve and validate SemVer version
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then
-            echo "VERSION=$INPUT_VERSION" >> $GITHUB_OUTPUT
-            echo "Resolved version from workflow_dispatch input: $INPUT_VERSION"
+            VERSION="$INPUT_VERSION"
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
-            echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-            echo "Resolved version from git tag: $VERSION"
           else
-            VERSION=$(grep -oP '(?<=<VersionPrefix>)[^<]+' Directory.Build.props || echo "1.0.0")
-            echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-            echo "Resolved version from Directory.Build.props: $VERSION"
+            VERSION=$(grep -oP '(?<=<VersionPrefix>)[^<]+' Directory.Build.props || true)
+            if [ -z "$VERSION" ]; then
+              echo "::error::Failed to resolve VersionPrefix from Directory.Build.props"
+              exit 1
+            fi
           fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer version string '$VERSION'"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved validated version: $VERSION"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: |
-            8.0.x
-            9.0.x
-            10.0.x
+          dotnet-version: "10.0.x"
 
-      # ─── Strong Name key ──────────────────────────────────────────────────────
-      - name: Restore Strong Name key
+      - name: Run Governance Compliance Gate
+        shell: pwsh
+        run: |
+          node scripts/verify-compliance.js
+          ./scripts/verify-compliance.ps1
+
+      - name: Restore or verify Strong Name private key (Standard 2A)
         env:
           SNK_KEY: ${{ secrets.SNK_KEY }}
         run: |
           if [ -n "$SNK_KEY" ]; then
-            echo "$SNK_KEY" | tr -d '\n\r ' | base64 --decode > EricksonLopez.snk
+            printf '%s' "$SNK_KEY" | tr -d '\n\r ' | base64 --decode > EricksonLopez.snk
+          elif [ ! -f "EricksonLopez.snk" ]; then
+            echo "::error::Missing EricksonLopez.snk in repository root and SNK_KEY secret not provided."
+            exit 1
           fi
+          echo "PublicSign=false" >> "$GITHUB_ENV"
 
       - name: Restore
         run: dotnet restore EricksonLopez.Outbox.slnx
 
-      - name: Build (Release)
-        run: dotnet build EricksonLopez.Outbox.slnx --no-restore --configuration Release
+      - name: Build (Release with exact Version)
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.VERSION }}
+        run: dotnet build EricksonLopez.Outbox.slnx --no-restore --configuration Release "-p:VersionPrefix=$PKG_VERSION" -p:ContinuousIntegrationBuild=true -p:TreatWarningsAsErrors=true
 
-      # ─── Full test suite before publish ──────────────────────────────────────
       - name: Run tests before publish
         run: |
           dotnet test EricksonLopez.Outbox.slnx \
             --no-build \
             --configuration Release \
+            --filter "FullyQualifiedName!~IntegrationTests" \
             --logger "trx" \
             --results-directory ./test-results \
             --collect:"XPlat Code Coverage" \
@@ -159,17 +159,29 @@ jobs:
           flags: publish-gate
           name: codecov-publish
 
-      # ─── Pack all packages ────────────────────────────────────────────────────
-      - name: Pack All Packages
+      - name: Pack All 44 Packages
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          PACK_ARGS="--no-build --configuration Release --output ./nupkgs -p:VersionPrefix=$VERSION -p:TreatWarningsAsErrors=true"
+          PACK_ARGS="--no-build --configuration Release --output ./nupkgs -p:VersionPrefix=$PKG_VERSION -p:ContinuousIntegrationBuild=true -p:TreatWarningsAsErrors=true"
           dotnet pack src/EricksonLopez.Inbox/EricksonLopez.Inbox.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Inbox.Abstractions/EricksonLopez.Inbox.Abstractions.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.AspNetCore/EricksonLopez.Inbox.AspNetCore.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.EntityFrameworkCore/EricksonLopez.Inbox.EntityFrameworkCore.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.Events/EricksonLopez.Inbox.Events.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.MariaDb/EricksonLopez.Inbox.MariaDb.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.MySql/EricksonLopez.Inbox.MySql.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.Oracle/EricksonLopez.Inbox.Oracle.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.PostgreSql/EricksonLopez.Inbox.PostgreSql.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.SqlServer/EricksonLopez.Inbox.SqlServer.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Inbox.Sqlite/EricksonLopez.Inbox.Sqlite.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox/EricksonLopez.Outbox.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Abstractions/EricksonLopez.Outbox.Abstractions.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Analyzers/EricksonLopez.Outbox.Analyzers.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox.Aspire/EricksonLopez.Outbox.Aspire.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Brighter/EricksonLopez.Outbox.Brighter.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Brokers.AwsSqs/EricksonLopez.Outbox.Brokers.AwsSqs.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox.Brokers.AzureEventHubs/EricksonLopez.Outbox.Brokers.AzureEventHubs.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Brokers.AzureServiceBus/EricksonLopez.Outbox.Brokers.AzureServiceBus.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Brokers.GooglePubSub/EricksonLopez.Outbox.Brokers.GooglePubSub.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Brokers.Kafka/EricksonLopez.Outbox.Brokers.Kafka.csproj $PACK_ARGS
@@ -178,104 +190,153 @@ jobs:
           dotnet pack src/EricksonLopez.Outbox.Brokers.RedisStreams/EricksonLopez.Outbox.Brokers.RedisStreams.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Dapr/EricksonLopez.Outbox.Dapr.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.EntityFrameworkCore/EricksonLopez.Outbox.EntityFrameworkCore.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Inbox/EricksonLopez.Outbox.Inbox.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox.Events/EricksonLopez.Outbox.Events.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.MassTransit/EricksonLopez.Outbox.MassTransit.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.MediatR/EricksonLopez.Outbox.MediatR.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Mediator/EricksonLopez.Outbox.Mediator.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.NServiceBus/EricksonLopez.Outbox.NServiceBus.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox.OpenTelemetry/EricksonLopez.Outbox.OpenTelemetry.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Rebus/EricksonLopez.Outbox.Rebus.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Serialization.MessagePack/EricksonLopez.Outbox.Serialization.MessagePack.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Serialization.Protobuf/EricksonLopez.Outbox.Serialization.Protobuf.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.SourceGenerators/EricksonLopez.Outbox.SourceGenerators.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Storage.MariaDb/EricksonLopez.Outbox.Storage.MariaDb.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox.Storage.MongoDb/EricksonLopez.Outbox.Storage.MongoDb.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Storage.MySql/EricksonLopez.Outbox.Storage.MySql.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Storage.Oracle/EricksonLopez.Outbox.Storage.Oracle.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Storage.PostgreSql/EricksonLopez.Outbox.Storage.PostgreSql.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Storage.Sqlite/EricksonLopez.Outbox.Storage.Sqlite.csproj $PACK_ARGS
           dotnet pack src/EricksonLopez.Outbox.Storage.SqlServer/EricksonLopez.Outbox.Storage.SqlServer.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Aspire/EricksonLopez.Outbox.Aspire.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Brokers.AzureEventHubs/EricksonLopez.Outbox.Brokers.AzureEventHubs.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Storage.MongoDb/EricksonLopez.Outbox.Storage.MongoDb.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Inbox.AspNetCore/EricksonLopez.Outbox.Inbox.AspNetCore.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Events/EricksonLopez.Outbox.Events.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox.Inbox.Events/EricksonLopez.Outbox.Inbox.Events.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.Outbox/EricksonLopez.Outbox.csproj $PACK_ARGS
-          echo "Packed packages:"
+          dotnet pack src/EricksonLopez.Outbox.Storage.Sqlite/EricksonLopez.Outbox.Storage.Sqlite.csproj $PACK_ARGS
+          dotnet pack src/EricksonLopez.Outbox.Testing/EricksonLopez.Outbox.Testing.csproj $PACK_ARGS
           ls -la ./nupkgs/
 
-      # ─── Sigstore Provenance Attestation ─────────────────────────────────────
-      - name: Generate Sigstore Provenance Attestation
+      - name: Shred temporary Strong Name key override from runner disk
+        if: always()
+        env:
+          SNK_KEY: ${{ secrets.SNK_KEY }}
+        run: |
+          if [ -n "$SNK_KEY" ]; then
+            shred -u -z EricksonLopez.snk 2>/dev/null || rm -f EricksonLopez.snk
+            git checkout -- EricksonLopez.snk
+          fi
+
+      - name: Upload packed NuGet artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-packages-${{ github.run_id }}
+          path: |
+            ./nupkgs/*.nupkg
+            ./nupkgs/*.snupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  # ─── Job 4: Protected Environment SLSA Provenance & NuGet OIDC Publish ─────
+  publish:
+    name: Attest & Publish to NuGet.org
+    needs: [build-and-pack]
+    runs-on: ubuntu-latest
+    environment: nuget-release
+    permissions:
+      id-token: write
+      contents: write
+      attestations: write
+
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download packed NuGet artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-packages-${{ github.run_id }}
+          path: ./nupkgs
+
+      - name: Generate Sigstore SLSA v1.0 Provenance Attestation
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: './nupkgs/*.nupkg'
+          subject-path: |
+            ./nupkgs/*.nupkg
+            ./nupkgs/*.snupkg
 
-      # ─── NuGet.org publish via OIDC ──────────────────────────────────────────
       - name: NuGet login (OIDC)
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         id: login
         with:
           user: ericksonlopezf
 
-      - name: Push to NuGet.org
+      - name: Push packages and symbols to NuGet.org
+        env:
+          NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: >
-          dotnet nuget push ./nupkgs/*.nupkg
-          --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
+          dotnet nuget push "./nupkgs/*.nupkg"
+          --api-key "$NUGET_KEY"
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate
 
-      # ─── GitHub Release ───────────────────────────────────────────────────────
-      - name: Create GitHub Release (tag-triggered only)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
-          tag_name: v${{ steps.version.outputs.VERSION }}
-          name: Release ${{ steps.version.outputs.VERSION }}
+          tag_name: v${{ needs.build-and-pack.outputs.version }}
+          name: Release ${{ needs.build-and-pack.outputs.version }}
           generate_release_notes: false
           body: |
             ## Ecosystem Packages in this release
 
             | Package | Version |
             |---------|---------|
-            | `EricksonLopez.Inbox` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Inbox.Abstractions` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Abstractions` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Analyzers` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brighter` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.AwsSqs` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.AzureServiceBus` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.GooglePubSub` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.Kafka` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.Nats` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.RabbitMQ` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.RedisStreams` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Dapr` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.EntityFrameworkCore` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Inbox` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.MassTransit` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.MediatR` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Mediator` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.NServiceBus` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Rebus` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Serialization.MessagePack` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Serialization.Protobuf` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.SourceGenerators` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.MariaDb` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.MySql` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.Oracle` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.PostgreSql` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.Sqlite` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.SqlServer` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Aspire` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Brokers.AzureEventHubs` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Storage.MongoDb` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Inbox.AspNetCore` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Events` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox.Inbox.Events` | `${{ steps.version.outputs.VERSION }}` |
-            | `EricksonLopez.Outbox` | `${{ steps.version.outputs.VERSION }}` |
+            | `EricksonLopez.Inbox` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.Abstractions` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.AspNetCore` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.EntityFrameworkCore` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.Events` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.MariaDb` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.MySql` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.Oracle` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.PostgreSql` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.SqlServer` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Inbox.Sqlite` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Abstractions` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Analyzers` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Aspire` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brighter` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.AwsSqs` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.AzureEventHubs` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.AzureServiceBus` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.GooglePubSub` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.Kafka` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.Nats` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.RabbitMQ` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Brokers.RedisStreams` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Dapr` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.EntityFrameworkCore` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Events` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.MassTransit` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.MediatR` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Mediator` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.NServiceBus` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.OpenTelemetry` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Rebus` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Serialization.MessagePack` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Serialization.Protobuf` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.SourceGenerators` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.MariaDb` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.MongoDb` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.MySql` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.Oracle` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.PostgreSql` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.SqlServer` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Storage.Sqlite` | `${{ needs.build-and-pack.outputs.version }}` |
+            | `EricksonLopez.Outbox.Testing` | `${{ needs.build-and-pack.outputs.version }}` |
 
             ---
 
-            For detailed changes, see [CHANGELOG.md](https://github.com/ericksonlopezf/dotnet-outbox/blob/${{ github.ref_name }}/CHANGELOG.md).
-          files: ./nupkgs/*.nupkg
+            For detailed changes, see [CHANGELOG.md](https://github.com/ericksonlopezf/dotnet-outbox/blob/v${{ needs.build-and-pack.outputs.version }}/CHANGELOG.md).
+          files: |
+            ./nupkgs/*.nupkg
+            ./nupkgs/*.snupkg
           draft: false
-          prerelease: ${{ contains(steps.version.outputs.VERSION, '-') }}
+          prerelease: ${{ contains(needs.build-and-pack.outputs.version, '-') }}

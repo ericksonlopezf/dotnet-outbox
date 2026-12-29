@@ -9,11 +9,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Sample.OrderService.Infrastructure.Customization;
 
-/// <summary>
-/// Showcase Middleware 2: Filtering
-/// Demonstrates the "Short-Circuit" pattern.
-/// Drops specific messages without sending them to the broker.
-/// </summary>
 public sealed class MessageFilterMiddleware : IOutboxMiddleware
 {
     private readonly ILogger<MessageFilterMiddleware> _logger;
@@ -26,7 +21,6 @@ public sealed class MessageFilterMiddleware : IOutboxMiddleware
         _logger = logger;
     }
 
-    /// <inheritdoc/>
     public ValueTask<DispatchResult> InvokeAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

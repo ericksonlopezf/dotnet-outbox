@@ -301,7 +301,7 @@ public class OutboxDispatcherBackgroundServiceTests
                 if (Interlocked.Increment(ref ConsumerStartedCount) >= RequiredStartedCount)
                     ConsumerStartedTcs.TrySetResult();
             }
-            if (eventId.Id == 10107)
+            if (eventId.Id == OutboxEventIds.DispatcherConsumerStopped.Id)
             {
                 if (Interlocked.Increment(ref ConsumerStoppedCount) >= RequiredStoppedCount)
                     ConsumerStoppedTcs.TrySetResult();
@@ -633,6 +633,33 @@ public class OutboxDispatcherBackgroundServiceTests
 
         // Cancel stopping token while in Task.Delay(5000)
         cts.Cancel();
+
+        await service.StopAsync(CancellationToken.None);
+        service.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenStoppedAndRestarted_ResetsStartedTcsCorrectly()
+    {
+        var (service, _, _) = CreateService();
+
+        using var cts1 = new CancellationTokenSource();
+        await service.StartAsync(cts1.Token);
+        (await service.WaitForRunningAsync(cts1.Token)).Should().BeTrue();
+        service.IsRunning.Should().BeTrue();
+
+        await service.StopAsync(CancellationToken.None);
+        service.IsRunning.Should().BeFalse();
+
+        // After StopAsync, _startedTcs was recreated so WaitForRunningAsync must wait until restarted
+        using var preRestartWaitCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+        Func<Task> waitWhileStopped = async () => await service.WaitForRunningAsync(preRestartWaitCts.Token);
+        await waitWhileStopped.Should().ThrowAsync<OperationCanceledException>();
+
+        using var cts2 = new CancellationTokenSource();
+        await service.StartAsync(cts2.Token);
+        (await service.WaitForRunningAsync(cts2.Token)).Should().BeTrue();
+        service.IsRunning.Should().BeTrue();
 
         await service.StopAsync(CancellationToken.None);
         service.IsRunning.Should().BeFalse();

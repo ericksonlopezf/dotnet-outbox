@@ -20,7 +20,7 @@ namespace EricksonLopez.Outbox.Dispatcher;
 /// 
 /// Adaptive mode: when messages are found, the poller loops immediately without sleeping,
 /// draining the queue as fast as possible. When the queue is empty, it backs off to the
-/// configured interval â€” eliminating wasted CPU during quiet periods.
+/// configured interval — eliminating wasted CPU during quiet periods.
 ///
 /// The repository is resolved per-scope to support scoped database connections correctly.
 /// </summary>
@@ -34,11 +34,11 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
     private readonly SemaphoreSlim _wakeupSignal = new(0, 1);
     private long _pendingCount;       // current absolute pending count, updated every 30s
     private long _lastMetricTick;
-    // ISSUE-16 FIX: Computed once from PendingCountRefreshInterval option — no longer hardcoded.
+    // FIX: Computed once from PendingCountRefreshInterval option — no longer hardcoded.
     // Stored as milliseconds to match Environment.TickCount64 units (milliseconds since process start).
     private readonly long _metricIntervalMs;
 
-    // P2-FIX: ObservableGauge always reports the current absolute count.
+    // -FIX: ObservableGauge always reports the current absolute count.
     // Unlike UpDownCounter (which accumulates deltas), a Gauge restart-safe:
     // after a process restart, _pendingCount resets to 0 and the gauge correctly
     // reports 0 until the next 30-second polling cycle updates it.
@@ -79,11 +79,8 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
     /// The semaphore (max count = 1) guarantees at most one pending wakeup at a time.
     ///
     /// <para>
-    /// <b>AUDIT-FIX P1-A:</b> Removed the non-atomic <c>CurrentCount == 0</c> check that preceded
-    /// <c>Release()</c>. That check was a TOCTOU race — between reading <c>CurrentCount</c> and
-    /// calling <c>Release()</c>, another thread could have changed the count, making the check
-    /// unreliable. The <see cref="SemaphoreFullException"/> catch already handled this case correctly,
-    /// making the guard redundant and misleading.
+    /// Releases the internal wakeup semaphore without performing a non-atomic <c>CurrentCount</c> pre-check;
+    /// <see cref="SemaphoreFullException"/> is handled as a no-op when a wakeup is already pending.
     /// </para>
     /// <para>
     /// <see cref="ObjectDisposedException"/> is silently swallowed because <see cref="WakeUp"/> can
@@ -101,13 +98,10 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
         catch (ObjectDisposedException) { /* Shutting down — no-op */ }
     }
 
-    // Stryker disable all 
     public void Dispose()
     {
-        // Stryker disable once all 
         _wakeupSignal.Dispose();
     }
-    // Stryker restore all
 
     public async Task StartPollingAsync(CancellationToken cancellationToken)
     {
@@ -122,48 +116,47 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
 
             try
             {
-                // Justification for Service Locator (OUTBOX-CC1): 
-                // AdaptivePoller is a singleton IHostedService. To consume scoped services (like IOutboxRepository), 
-                // we must create a scope and use ServiceLocator per polling cycle.
-                using var scope = _serviceProvider.CreateScope();
-                var repo = scope.ServiceProvider
-                    .GetRequiredService<IOutboxRepository>();
-
-                // Reclaim messages stuck in InFlight state periodically (time-based check every ReclaimInterval).
-                // This prevents message loss when a dispatcher instance crashes
-                // after claiming a batch but before completing dispatch.
-                if (_timeProvider.GetUtcNow() >= nextReclaimTime)
-                {
-                    nextReclaimTime = _timeProvider.GetUtcNow().Add(_options.ReclaimInterval);
-                    var reclaimed = await repo.ReclaimStaleMessagesAsync(
-                        _options.ReclaimTimeout,
-                        cancellationToken);
-
-                    if (reclaimed > 0)
-                    {
-                        _logger.ReclaimedStaleMessages(reclaimed);
-
-                        // Emit metric — a non-zero reclaim count indicates a previous dispatcher
-                        // instance crashed or was killed mid-batch. Monitor for spikes.
-                        _metrics.ReclaimedMessages.Add(reclaimed);
-                    }
-                }
-
-                long startTimestamp = _timeProvider.GetTimestamp();
                 IReadOnlyList<OutboxMessage> messages;
-                try
+
+                // Justification for Service Locator (OUTBOX-CC1):
+                // AdaptivePoller is a singleton service. Dispose the DI scope immediately after
+                // database queries complete so scoped resources are never pinned across channel backpressure (FW-008).
+                using (var scope = _serviceProvider.CreateScope())
                 {
-                    messages = await repo.FetchPendingAsync(_options.BatchSize, cancellationToken);
-                    fetchedCount = messages.Count;
-                }
-                finally
-                {
-                    RecordMetrics(startTimestamp, fetchedCount);
+                    var repo = scope.ServiceProvider.GetRequiredService<IOutboxRepository>();
+
+                    if (_timeProvider.GetUtcNow() >= nextReclaimTime)
+                    {
+                        nextReclaimTime = _timeProvider.GetUtcNow().Add(_options.ReclaimInterval);
+                        var reclaimed = await repo.ReclaimStaleMessagesAsync(
+                            _options.ReclaimTimeout,
+                            cancellationToken).ConfigureAwait(false);
+
+                        if (reclaimed > 0)
+                        {
+                            _logger.ReclaimedStaleMessages(reclaimed);
+                            _metrics.ReclaimedMessages.Add(reclaimed);
+                        }
+                    }
+
+                    long startTimestamp = _timeProvider.GetTimestamp();
+                    try
+                    {
+                        messages = await repo.FetchPendingAsync(_options.BatchSize, cancellationToken).ConfigureAwait(false);
+                        fetchedCount = messages.Count;
+                    }
+                    finally
+                    {
+                        RecordMetrics(startTimestamp, fetchedCount);
+                    }
+
+                    await UpdatePendingCountAsync(repo, cancellationToken).ConfigureAwait(false);
                 }
 
-                await UpdatePendingCountAsync(repo, cancellationToken);
-
-                await ProcessMessagesAsync(messages, cancellationToken);
+                if (fetchedCount > 0)
+                {
+                    await ProcessMessagesAsync(messages, cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -179,7 +172,7 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
                 var delayMs = (int)Math.Max(10, minMs - elapsedMs);
 
                 // Prevent CPU spin and enforce MaxBatchesPerSecond rate limit
-                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), _timeProvider, cancellationToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), _timeProvider, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -191,9 +184,9 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
                 var waitTask = _wakeupSignal.WaitAsync(cts.Token);
                 var delayTask = Task.Delay(timeout, _timeProvider, cts.Token);
 
-                var completedTask = await Task.WhenAny(waitTask, delayTask);
+                var completedTask = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(false);
                 cts.Cancel(); // Cancel the other task
-                await completedTask;
+                await completedTask.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -204,7 +197,6 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
         }
     }
 
-    // Stryker disable all : Jitter calculation per ADR-013
     internal static TimeSpan CalculatePollingDelay(TimeSpan pollingInterval, Func<double>? randomProvider = null)
     {
         var baseMs = pollingInterval.TotalMilliseconds;
@@ -213,7 +205,6 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
         var delayMs = (int)Math.Max(1, baseMs + jitterMs);
         return TimeSpan.FromMilliseconds(delayMs);
     }
-    // Stryker restore all
 
     private void RecordMetrics(long startTimestamp, int fetchedCount)
     {
@@ -228,11 +219,19 @@ internal sealed class AdaptivePoller : IPollerWakeup, IDisposable
     private async Task UpdatePendingCountAsync(IOutboxRepository repo, CancellationToken cancellationToken)
     {
         var currentTicks = _timeProvider.GetTimestamp();
-        if (_timeProvider.GetElapsedTime(Volatile.Read(ref _lastMetricTick)).TotalMilliseconds > _metricIntervalMs)
+        var lastTicks = Volatile.Read(ref _lastMetricTick);
+        if (lastTicks == 0 || _timeProvider.GetElapsedTime(lastTicks, currentTicks).TotalMilliseconds > _metricIntervalMs)
         {
-            Volatile.Write(ref _lastMetricTick, currentTicks);
-            var pendingCount = await repo.GetPendingCountAsync(cancellationToken);
-            Interlocked.Exchange(ref _pendingCount, pendingCount);
+            try
+            {
+                var pendingCount = await repo.GetPendingCountAsync(cancellationToken).ConfigureAwait(false);
+                Interlocked.Exchange(ref _pendingCount, pendingCount);
+                Volatile.Write(ref _lastMetricTick, currentTicks);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.PollerError(ex);
+            }
         }
     }
 

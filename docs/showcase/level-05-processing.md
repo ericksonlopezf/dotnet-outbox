@@ -44,7 +44,7 @@ This approach prevents:
 
 ### Waking Up the Poller Externally (`IPollerWakeup`)
 
-If you produce a message and want it dispatched **immediately** without waiting for the next polling cycle, inject `IPollerWakeup` and call `WakeAsync()`:
+If you produce a message and want it dispatched **immediately** without waiting for the next polling cycle, inject `IPollerWakeup` and call `WakeUp()`:
 
 ```csharp
 using EricksonLopez.Outbox.Dispatcher;
@@ -69,30 +69,30 @@ public class OrderService
         await tx.CommitAsync(ct);
 
         // Signal the poller to wake up now rather than waiting for the next interval.
-        // This is optional but reduces perceived latency from ~500ms → ~0ms.
-        await _pollerWakeup.WakeAsync(ct);
+        // This is optional but reduces perceived latency from ~500ms -> ~0ms.
+        _pollerWakeup.WakeUp();
     }
 }
 ```
 
 > [!NOTE]
-> `IPollerWakeup.WakeAsync()` is a fire-and-forget signal — it never blocks. If the dispatcher is already polling, the signal is silently ignored.
+> `IPollerWakeup.WakeUp()` is a synchronous, fire-and-forget signal — it never blocks. If the dispatcher is already polling, the signal is silently coalesced.
 
 ---
 
 ## 3. Concurrent Dispatch Pipeline
 
-The dispatcher uses a `Channel<T>` (bounded channel) to decouple fetching from publishing:
+The dispatcher uses a `Channel<T>` (bounded channel) to decouple fetching from publishing, while lease fencing (`RenewLeaseAsync` + `FencingToken`) and unit-of-work buffering (`ScopedOutboxCollector`) protect batch execution (`Levels/Level05_ProcessingAndConcurrency.cs`):
 
 ```mermaid
 graph LR
-    A[AdaptivePoller] -->|FetchPendingAsync| B[Channel&ltOutboxMessage&gt]
-    B -->|ReadAsync| C[Worker 1]
-    B -->|ReadAsync| D[Worker 2]
-    B -->|ReadAsync| E[Worker N]
-    C -->|IBrokerPublisher.PublishRawAsync| F((Broker))
-    D -->|IBrokerPublisher.PublishRawAsync| F
-    E -->|IBrokerPublisher.PublishRawAsync| F
+    A["AdaptivePoller"] -->|"FetchPendingAsync()"| B["Channel&lt;OutboxMessage&gt;"]
+    B -->|"ReadAsync()"| C["Worker 1"]
+    B -->|"ReadAsync()"| D["Worker 2"]
+    B -->|"ReadAsync()"| E["Worker N"]
+    C -->|"IBrokerPublisher.PublishRawAsync()"| F(("Broker"))
+    D -->|"IBrokerPublisher.PublishRawAsync()"| F
+    E -->|"IBrokerPublisher.PublishRawAsync()"| F
 ```
 
 `MaxDegreeOfParallelism` controls the number of concurrent workers reading from the channel. For strict ordering guarantees, set it to `1`.
@@ -251,14 +251,14 @@ The `OutboxMessageBuilder` supports two scheduling methods that set a `deliverAt
 ```csharp
 // WithDelay(TimeSpan) — deliver relative to now:
 // The message is stored immediately, but the dispatcher ignores it until the delay expires.
-await outbox.Publish(new OrderReminderEvent(...))
+await outbox.Publish(new OrderReminderEvent(Guid.NewGuid()))
     .WithTransaction(tx.ToOutboxContext())
     .WithDelay(TimeSpan.FromMinutes(30))    // dispatch no earlier than 30 minutes from now
     .StoreAsync(ct);
 
 // WithDeliverAt(DateTimeOffset) — explicit absolute UTC timestamp:
 var campaignTime = new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
-await outbox.Publish(new CampaignLaunchEvent(...))
+await outbox.Publish(new CampaignLaunchEvent(Guid.NewGuid()))
     .WithTransaction(tx.ToOutboxContext())
     .WithDeliverAt(campaignTime)
     .StoreAsync(ct);
@@ -295,7 +295,7 @@ builder.Services.AddOutbox(options =>
 using EricksonLopez.Outbox;
 
 // Overload 1: single message
-await outbox.EnqueueAsync(new OrderCreatedEvent(...), tx.ToOutboxContext(), ct);
+await outbox.EnqueueAsync(new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), 99.99m, DateTimeOffset.UtcNow), tx.ToOutboxContext(), ct);
 
 // Overload 2: batch (zero-alloc — ReadOnlyMemory<T>)
 ReadOnlyMemory<OrderCreatedEvent> batch = new OrderCreatedEvent[] { ev1, ev2, ev3 };
@@ -307,7 +307,7 @@ await outbox.EnqueueAsync(events, tx.ToOutboxContext(), ct);
 
 // Overload 4: full control (with metadata + scheduled delivery)
 await outbox.EnqueueAsync(
-    new OrderCreatedEvent(...),
+    new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), 99.99m, DateTimeOffset.UtcNow),
     tx.ToOutboxContext(),
     metadata: new OutboxMessageMetadata(correlationId: "corr-123", causationId: "cause-123"),
     deliverAt: DateTimeOffset.UtcNow.AddMinutes(5),

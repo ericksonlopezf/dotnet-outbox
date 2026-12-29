@@ -4,9 +4,9 @@
   <PropertyGroup>
     <Description>[INTEROP / COMPATIBILITY BRIDGE] Paramore.Brighter integration for EricksonLopez.Outbox. Enables transactional outbox message production for Brighter command processors.</Description>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;brighter;command-processor;cqrs;event-driven</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <!-- Paramore.Brighter relies on runtime reflection and dynamic handler routing; AOT is not supported -->
+    <!-- EX-AOT-PARTIAL: Paramore.Brighter relies on runtime reflection and dynamic handler routing; AOT is not supported -->
     <IsAotCompatible>false</IsAotCompatible>
     <IsTrimmable>false</IsTrimmable>
     <EnableTrimAnalyzer>false</EnableTrimAnalyzer>

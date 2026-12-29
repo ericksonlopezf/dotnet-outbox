@@ -1,10 +1,10 @@
 <!-- Copyright © Erickson Lopez. MIT License. -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <NoWarn>$(NoWarn);CA1305;CS1591;CA1707;CS8618</NoWarn>
+    <NoWarn>$(NoWarn);CA1305;CS1591;CA1707</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,6 +27,8 @@
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Mediator\EricksonLopez.Outbox.Mediator.csproj" />
     <ProjectReference Include="..\..\..\dotnet-mediator\src\EricksonLopez.Mediator\EricksonLopez.Mediator.csproj" 
-                      Condition="Exists('..\..\..\dotnet-mediator\src\EricksonLopez.Mediator\EricksonLopez.Mediator.csproj')" />
+                      Condition="'$(UseLocalSiblingProjects)' == 'true' And Exists('..\..\..\dotnet-mediator\src\EricksonLopez.Mediator\EricksonLopez.Mediator.csproj')" />
+    <PackageReference Include="EricksonLopez.Mediator" 
+                      Condition="'$(UseLocalSiblingProjects)' != 'true' Or !Exists('..\..\..\dotnet-mediator\src\EricksonLopez.Mediator\EricksonLopez.Mediator.csproj')" />
   </ItemGroup>
 </Project>

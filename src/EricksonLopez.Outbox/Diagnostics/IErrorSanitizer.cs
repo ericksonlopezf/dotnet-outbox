@@ -1,13 +1,12 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using EricksonLopez.Result;
 
 namespace EricksonLopez.Outbox.Diagnostics;
 
 
 /// <summary>
-/// Provides a mechanism to sanitize exceptions before they are logged or stored in the database.
-/// Useful for masking sensitive information (e.g., PII, passwords, connection strings) that might leak in raw exception messages.
+/// Defines a contract for sanitizing exceptions and text payloads before they are logged or persisted to the database,
+/// masking sensitive data such as credentials, connection strings, or PII.
 /// </summary>
 public interface IErrorSanitizer
 {
@@ -17,6 +16,13 @@ public interface IErrorSanitizer
     /// <param name="exception">The exception to sanitize.</param>
     /// <returns>A sanitized string representation of the error.</returns>
     string Sanitize(Exception exception);
+
+    /// <summary>
+    /// Sanitizes sensitive patterns from raw text or JSON payloads.
+    /// </summary>
+    /// <param name="text">The raw text or JSON payload to sanitize.</param>
+    /// <returns>A sanitized string with sensitive patterns redacted.</returns>
+    string Sanitize(string text) => text;
 }
 
 

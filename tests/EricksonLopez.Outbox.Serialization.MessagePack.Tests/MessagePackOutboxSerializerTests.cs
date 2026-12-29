@@ -1,14 +1,13 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Buffers;
-using System.Linq;
+using System.Reflection;
 using AwesomeAssertions;
 using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Hosting;
 using EricksonLopez.Outbox.Serialization;
 using EricksonLopez.Outbox.Serialization.MessagePack;
 using MessagePack;
-using MessagePack.Resolvers;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -32,13 +31,24 @@ public class MessagePackOutboxSerializerTests
         var customOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4Block);
         var serializerCustom = new MessagePackOutboxSerializer(customOptions);
 
-        var optionsField = typeof(MessagePackOutboxSerializer).GetField("_options", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var optionsField = typeof(MessagePackOutboxSerializer).GetField("_options", BindingFlags.NonPublic | BindingFlags.Instance);
         var actualOptions = optionsField?.GetValue(serializerCustom);
         actualOptions.Should().BeSameAs(customOptions);
 
         var serializerDefault = new MessagePackOutboxSerializer();
-        var defaultOptions = optionsField?.GetValue(serializerDefault);
-        defaultOptions.Should().BeSameAs(MessagePackSerializerOptions.Standard);
+        var defaultOptions = optionsField!.GetValue(serializerDefault).Should().BeOfType<MessagePackSerializerOptions>().Subject;
+        defaultOptions.Security.Should().Be(MessagePackSecurity.UntrustedData);
+    }
+
+    [Fact]
+    public void Constructor_DefaultOptions_EnforcesUntrustedDataSecurity()
+    {
+        var serializer = new MessagePackOutboxSerializer();
+        var optionsField = typeof(MessagePackOutboxSerializer).GetField("_options", BindingFlags.NonPublic | BindingFlags.Instance);
+        var defaultOptions = optionsField!.GetValue(serializer).Should().BeOfType<MessagePackSerializerOptions>().Subject;
+
+        defaultOptions.Security.Should().Be(MessagePackSecurity.UntrustedData);
+        defaultOptions.Security.MaximumObjectGraphDepth.Should().Be(MessagePackSecurity.UntrustedData.MaximumObjectGraphDepth);
     }
 
     [Fact]
@@ -104,6 +114,50 @@ public class MessagePackOutboxSerializerTests
         var deserialized = serializer.Deserialize<TestMessagePackMessage>(array);
         deserialized.Id.Should().Be(200);
         deserialized.Name.Should().Be("BufferWriter");
+    }
+
+    [Fact]
+    public void Deserialize_FromSpan_UsesPooledMemoryWithExactLengthBounds()
+    {
+        var serializer = new MessagePackOutboxSerializer();
+        var original = new TestMessagePackMessage { Id = 303, Name = "PooledSlice" };
+        var encoded = serializer.Serialize(original);
+
+        // Pre-poison shared ArrayPool bucket so any unsliced trailing bytes would be non-zero garbage
+        var poisoned = ArrayPool<byte>.Shared.Rent(encoded.Length + 64);
+        Array.Fill(poisoned, (byte)0xCC);
+        ArrayPool<byte>.Shared.Return(poisoned);
+
+        var padded = new byte[encoded.Length + 20];
+        Array.Fill(padded, (byte)0xAA);
+        encoded.Span.CopyTo(padded.AsSpan(10, encoded.Length));
+
+        var result = serializer.Deserialize<TestMessagePackMessage>(padded.AsSpan(10, encoded.Length));
+        result.Id.Should().Be(303);
+        result.Name.Should().Be("PooledSlice");
+    }
+
+    [Fact]
+    public void Deserialize_FromSpan_ReturnsRentedBufferToSharedArrayPool()
+    {
+        var serializer = new MessagePackOutboxSerializer();
+        var payload = serializer.Serialize(new TestMessagePackMessage { Id = 404, Name = new string('A', 90) });
+
+        var probe = ArrayPool<byte>.Shared.Rent(128);
+        ArrayPool<byte>.Shared.Return(probe);
+
+        var deserialized = serializer.Deserialize<TestMessagePackMessage>(payload.Span);
+        deserialized.Id.Should().Be(404);
+
+        var after = ArrayPool<byte>.Shared.Rent(128);
+        try
+        {
+            ReferenceEquals(after, probe).Should().BeTrue();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(after);
+        }
     }
 
     [Fact]

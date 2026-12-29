@@ -14,15 +14,10 @@ using Sample.OrderService.Domain.Aggregates.OrderAggregate;
 
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 1 — Quick Start
-/// Demonstrates installation, minimal configuration, and dependency injection.
-/// </summary>
 public static class Level1_QuickStartEndpoints
 {
     public static void MapLevel1QuickStart(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 1a: Basic StoreAsync ──────────────────────────────────
         // Shows the direct use of IOutbox.StoreAsync<TMessage> with DbTransactionContext.
         // DbTransactionContext is the standard adapter to wrap an ADO.NET DbTransaction.
         app.MapPost("/api/level1/quickstart", async (
@@ -47,7 +42,6 @@ public static class Level1_QuickStartEndpoints
         .WithSummary("Level 1a - IOutbox.StoreAsync() with DbTransactionContext")
         .WithTags("Level 1 — Quick Start");
 
-        // ─── Endpoint 1b: ToOutboxContext() Extension Method ─────────────────
         // Demonstrates OutboxTransactionContextExtensions.ToOutboxContext()
         // which fluently converts a DbTransaction into an IOutboxTransactionContext.
         //

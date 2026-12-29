@@ -9,9 +9,14 @@ namespace EricksonLopez.Outbox;
 /// Represents key-value metadata associated with an Outbox message, optimized for raw persistence and retrieval from a data store.
 /// </summary>
 /// <remarks>
+/// <para>
 /// This type is a persistence-oriented representation of metadata and is intentionally distinct from
 /// <c>EricksonLopez.Messaging.Contracts.TransportMessageMetadata</c>, which models strongly typed metadata
 /// for distributed message routing and transport.
+/// </para>
+/// <para>
+/// A <see langword="default"/> instance has <see langword="null"/> identifiers and an empty <see cref="Entries"/> segment.
+/// </para>
 /// </remarks>
 public readonly struct OutboxMessageMetadata
 {
@@ -33,6 +38,16 @@ public readonly struct OutboxMessageMetadata
     public string? MessageType { get; }
 
     /// <summary>
+    /// Gets the optional tenant or company identifier for multi-tenant isolation and Row-Level Security (RLS).
+    /// </summary>
+    public string? TenantId { get; }
+
+    /// <summary>
+    /// Gets the optional holding company / organization unit identifier when <c>TenantId</c> and <c>CompanyId</c> are distinct.
+    /// </summary>
+    public string? CompanyId { get; }
+
+    /// <summary>
     /// Gets the read-only memory segment of custom metadata entries (headers).
     /// </summary>
     public ReadOnlyMemory<MetadataEntry> Entries => _entries;
@@ -49,10 +64,50 @@ public readonly struct OutboxMessageMetadata
         string? causationId,
         string? messageType,
         ReadOnlyMemory<MetadataEntry> entries = default)
+        : this(correlationId, causationId, messageType, tenantId: null, companyId: null, entries)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OutboxMessageMetadata"/> struct with explicit tenant context.
+    /// </summary>
+    /// <param name="correlationId">The correlation identifier.</param>
+    /// <param name="causationId">The causation identifier.</param>
+    /// <param name="messageType">The explicit message type alias, if any.</param>
+    /// <param name="tenantId">The tenant or company identifier for multi-tenant isolation.</param>
+    /// <param name="entries">A memory segment of custom metadata entries.</param>
+    public OutboxMessageMetadata(
+        string? correlationId,
+        string? causationId,
+        string? messageType,
+        string? tenantId,
+        ReadOnlyMemory<MetadataEntry> entries = default)
+        : this(correlationId, causationId, messageType, tenantId, companyId: null, entries)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OutboxMessageMetadata"/> struct with explicit multi-plane tenant and company context.
+    /// </summary>
+    /// <param name="correlationId">The correlation identifier.</param>
+    /// <param name="causationId">The causation identifier.</param>
+    /// <param name="messageType">The explicit message type alias, if any.</param>
+    /// <param name="tenantId">The tenant identifier.</param>
+    /// <param name="companyId">The holding company / organization unit identifier.</param>
+    /// <param name="entries">A memory segment of custom metadata entries.</param>
+    public OutboxMessageMetadata(
+        string? correlationId,
+        string? causationId,
+        string? messageType,
+        string? tenantId,
+        string? companyId,
+        ReadOnlyMemory<MetadataEntry> entries = default)
     {
         CorrelationId = correlationId;
         CausationId = causationId;
         MessageType = messageType;
+        TenantId = tenantId;
+        CompanyId = companyId;
         _entries = entries;
     }
 

@@ -21,8 +21,8 @@ public static class OutboxExtensions
     /// <param name="messages">The sequence of messages to store in the outbox.</param>
     /// <param name="transaction">The transaction context that scopes this operation.</param>
     /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
-    /// <returns>A task representing the asynchronous batch storage operation.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="outbox"/> or <paramref name="messages"/> is <see langword="null"/></exception>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) batch storage operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="outbox"/> or <paramref name="messages"/> is <see langword="null"/>.</exception>
     public static ValueTask StoreAsync<TMessage>(
         this IOutbox outbox,
         IEnumerable<TMessage> messages,

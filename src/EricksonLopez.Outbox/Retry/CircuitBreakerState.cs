@@ -17,9 +17,8 @@ namespace EricksonLopez.Outbox.Retry;
 /// introducing a dependency on Polly or similar libraries.
 /// </para>
 /// <para>
-/// <b>Thread safety:</b> All state mutations are protected by a single lock to ensure
-/// atomicity of composite state changes. The three fields (<c>_state</c>, <c>_failureCount</c>,
-/// <c>_openedAtTicks</c>) must always be updated as a unit.
+/// Thread safety: all state mutations are protected by a single lock to ensure
+/// atomicity of composite state transitions across <c>_state</c>, <c>_failureCount</c>, and <c>_openedAtTicks</c>.
 /// </para>
 /// </remarks>
 [DebuggerDisplay("State={State} Failures={_failureCount}/{FailureThreshold}")]
@@ -29,7 +28,8 @@ public sealed class CircuitBreakerState
     private int _failureCount;
     private int _state;
     private long _openedAtTicks;
-    private readonly object _syncRoot = new();
+    private bool _halfOpenProbeInFlight;
+    private readonly Lock _syncRoot = new();
 
     /// <summary>Gets the number of consecutive failures required before the circuit transitions to the Open state.</summary>
     public int FailureThreshold { get; }
@@ -42,7 +42,7 @@ public sealed class CircuitBreakerState
     /// </summary>
     /// <param name="failureThreshold">The number of consecutive failures before opening the circuit.</param>
     /// <param name="openDuration">The duration the circuit stays open. Defaults to 30 seconds.</param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="failureThreshold"/> is less than or equal to 0</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="failureThreshold"/> is less than or equal to 0, or <paramref name="openDuration"/> is less than or equal to <see cref="TimeSpan.Zero"/>.</exception>
     public CircuitBreakerState(int failureThreshold = 5, TimeSpan? openDuration = null)
         : this(failureThreshold, openDuration, TimeProvider.System)
     {
@@ -54,11 +54,18 @@ public sealed class CircuitBreakerState
     /// <param name="failureThreshold">The number of consecutive failures before opening the circuit.</param>
     /// <param name="openDuration">The duration the circuit stays open. Defaults to 30 seconds.</param>
     /// <param name="timeProvider">The time provider to use for time measurements.</param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="failureThreshold"/> is less than or equal to 0</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="failureThreshold"/> is less than or equal to 0, or <paramref name="openDuration"/> is less than or equal to <see cref="TimeSpan.Zero"/>.</exception>
     public CircuitBreakerState(int failureThreshold, TimeSpan? openDuration, TimeProvider? timeProvider)
     {
         if (failureThreshold <= 0)
+        {
             throw new ArgumentOutOfRangeException(nameof(failureThreshold), "Must be > 0.");
+        }
+
+        if (openDuration.HasValue && openDuration.Value <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(openDuration), "Must be > TimeSpan.Zero.");
+        }
 
         FailureThreshold = failureThreshold;
         OpenDuration = openDuration ?? TimeSpan.FromSeconds(30);
@@ -82,18 +89,53 @@ public sealed class CircuitBreakerState
                         {
                             _state = (int)CircuitState.HalfOpen;
                             _failureCount = 0;
+                            _halfOpenProbeInFlight = false;
                         }
                     }
+
                     return (CircuitState)_state;
                 }
             }
+
             return currentState;
         }
     }
 
-    /// <summary>Determines whether a publish attempt is permitted based on the current circuit state.</summary>
-    /// <returns><see langword="true"/> if the circuit is in the Closed or HalfOpen state; otherwise, <see langword="false"/>.</returns>
-    public bool AllowRequest() => State != CircuitState.Open;
+    /// <summary>Determines whether a publish attempt is permitted based on the current circuit state, admitting strictly one probe while HalfOpen.</summary>
+    /// <returns><see langword="true"/> if the circuit is Closed or this caller acquires the single HalfOpen probe slot; otherwise, <see langword="false"/>.</returns>
+    public bool AllowRequest()
+    {
+        lock (_syncRoot)
+        {
+            var currentState = (CircuitState)_state;
+            if (currentState == CircuitState.Closed)
+            {
+                return true;
+            }
+
+            if (currentState == CircuitState.Open)
+            {
+                var openedAt = new DateTimeOffset(_openedAtTicks, TimeSpan.Zero);
+                if (_timeProvider.GetUtcNow() - openedAt < OpenDuration)
+                {
+                    return false;
+                }
+
+                _state = (int)CircuitState.HalfOpen;
+                _failureCount = 0;
+                _halfOpenProbeInFlight = true;
+                return true;
+            }
+
+            if (!_halfOpenProbeInFlight)
+            {
+                _halfOpenProbeInFlight = true;
+                return true;
+            }
+
+            return false;
+        }
+    }
 
     /// <summary>Records a successful publish call, resetting the failure counter and closing the circuit.</summary>
     public void RecordSuccess()
@@ -101,6 +143,7 @@ public sealed class CircuitBreakerState
         lock (_syncRoot)
         {
             _failureCount = 0;
+            _halfOpenProbeInFlight = false;
             _state = (int)CircuitState.Closed;
         }
     }
@@ -113,15 +156,22 @@ public sealed class CircuitBreakerState
             var currentState = (CircuitState)_state;
             if (currentState == CircuitState.HalfOpen)
             {
+                _halfOpenProbeInFlight = false;
                 _openedAtTicks = _timeProvider.GetUtcNow().UtcTicks;
                 _state = (int)CircuitState.Open;
                 _failureCount = FailureThreshold;
                 return;
             }
 
+            if (currentState == CircuitState.Open)
+            {
+                return;
+            }
+
             _failureCount++;
             if (_failureCount >= FailureThreshold)
             {
+                _halfOpenProbeInFlight = false;
                 _openedAtTicks = _timeProvider.GetUtcNow().UtcTicks;
                 _state = (int)CircuitState.Open;
             }

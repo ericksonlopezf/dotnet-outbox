@@ -1,6 +1,5 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using EricksonLopez.Result;
 
 namespace EricksonLopez.Outbox;
 

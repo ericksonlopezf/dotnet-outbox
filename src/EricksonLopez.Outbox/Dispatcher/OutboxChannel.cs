@@ -1,18 +1,18 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Collections.Generic;
-using System.Data;
+using System.Diagnostics;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Diagnostics;
+using EricksonLopez.Outbox.MultiTenancy;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Pipeline;
 using EricksonLopez.Outbox.Serialization;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -30,7 +30,7 @@ namespace EricksonLopez.Outbox.Dispatcher;
 ///   instead of dropping messages or causing OOM.
 /// </summary>
 /// <remarks>
-/// <para><b>Access modifier: internal</b>. OutboxChannel is an implementation detail of the
+/// <para>Access modifier: <see langword="internal"/>. <c>OutboxChannel</c> is an implementation detail of the
 /// dispatcher infrastructure. It is not part of the public API surface and should not be
 /// used directly by application code or library consumers.</para>
 /// </remarks>
@@ -42,7 +42,7 @@ internal sealed class OutboxChannel
     private readonly OutboxDispatcherOptions _options;
     private readonly OutboxRuntimeOptions _baseOptions;
     private readonly OutboxMetrics _metrics;
-    // FIX-15: ObservableGauge for channel saturation monitoring. Field kept to prevent GC collection.
+    // ObservableGauge for channel saturation monitoring. Field kept to prevent GC collection.
     // ObservableGauge holds a weak reference to its callback; if the gauge object is GC'd, the metric
     // stops emitting. Keeping a strong reference ensures the gauge persists for the lifetime of the channel.
     // ReSharper disable once NotAccessedField.Local
@@ -66,6 +66,9 @@ internal sealed class OutboxChannel
     // the options object on every metric emission. Evaluated once at construction.
     private readonly bool _includeMessageTypeTag;
     private readonly TimeProvider _timeProvider;
+    private readonly IBrokerSelector? _brokerSelector;
+    private readonly IOutboxDispatchContextAccessor? _dispatchContextAccessor;
+    private readonly ITenantBrokerRouter? _tenantBrokerRouter;
 
     // Headers deserialization cache is intentionally NOT a field.
     // Each concurrent consumer (ProcessMessagesAsync call) maintains its own local cache
@@ -80,7 +83,10 @@ internal sealed class OutboxChannel
         OutboxMetrics metrics,
         IServiceScopeFactory scopeFactory,
         IErrorSanitizer errorSanitizer,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IBrokerSelector? brokerSelector = null,
+        IOutboxDispatchContextAccessor? dispatchContextAccessor = null,
+        ITenantBrokerRouter? tenantBrokerRouter = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
@@ -90,6 +96,9 @@ internal sealed class OutboxChannel
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _errorSanitizer = errorSanitizer ?? throw new ArgumentNullException(nameof(errorSanitizer));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _brokerSelector = brokerSelector;
+        _dispatchContextAccessor = dispatchContextAccessor;
+        _tenantBrokerRouter = tenantBrokerRouter;
 
         _cachedMiddlewares = null;
         if (_options.HasOnlySingletonMiddlewares)
@@ -100,11 +109,10 @@ internal sealed class OutboxChannel
 
         _includeMessageTypeTag = _baseOptions.IncludeMessageTypeTag;
 
-
         var channelOptions = CreateChannelOptions(_options);
         _channel = Channel.CreateBounded<OutboxMessage>(channelOptions);
 
-        // FIX-15: Register channel fill ratio gauge immediately after channel creation.
+        // Register channel fill ratio gauge immediately after channel creation.
         // Lambda captures _channel by ref (closure) — always reads the live Count.
         _channelFillGauge = _metrics.CreateChannelFillGauge(
             countProvider: () => _channel.Reader.Count,
@@ -112,10 +120,10 @@ internal sealed class OutboxChannel
 
         _terminalDelegate = async (msg, meta, ct) =>
         {
-            var context = new DispatchContext(ct, attempt: msg.RetryCount + 1);
-            return await _publisher.PublishRawAsync(msg, meta, context).ConfigureAwait(false);
+            var targetPublisher = _brokerSelector is not null ? _brokerSelector.GetPublisher(msg) : _publisher;
+            var context = new DispatchContext(ct, attempt: msg.RetryCount + 1, _tenantBrokerRouter);
+            return await targetPublisher.PublishRawAsync(msg, meta, context).ConfigureAwait(false);
         };
-
 
         BuildCachedPipeline();
     }
@@ -149,7 +157,7 @@ internal sealed class OutboxChannel
             var batch = new List<OutboxMessage>(100);
             var dispatchedIds = new HashSet<Guid>(100);
 
-            // P0-FIX: Single-entry headers deserialization cache as METHOD-LOCAL state.
+            // -FIX: Single-entry headers deserialization cache as METHOD-LOCAL state.
             // These MUST NOT be instance fields — with SingleReader=false, N concurrent consumers
             // call this method on the same OutboxChannel instance. Encapsulating in a per-call
             // object gives each consumer its own independent cache without synchronization overhead.
@@ -159,55 +167,162 @@ internal sealed class OutboxChannel
             {
                 batch.Clear();
                 dispatchedIds.Clear();
-
-                // Stryker disable once all 
                 headersCache.Reset();
 
-                // FIX: Micro-batch flushing
-                long startTicks = Environment.TickCount64;
-                FillBatchFast(batch, startTicks);
+                // FIX: Micro-batch flushing using virtualizable TimeProvider timestamp
+                long startTimestamp = _timeProvider.GetTimestamp();
+                FillBatchFast(batch, startTimestamp);
 
-
-                if (batch.Count == 0) continue;
-
+                if (batch.Count == 0)
+                {
+                    continue;
+                }
 
                 // Metric BatchSize is recorded in AdaptivePoller to avoid double counting micro-batches
 
                 await using var scope = _scopeFactory.CreateAsyncScope();
                 // Justification for Service Locator (OUTBOX-CC2):
-                // OutboxChannel runs as a singleton background consumer. To interact with the database 
+                // OutboxChannel runs as a singleton background consumer. To interact with the database
                 // and resolve scoped middlewares per-message/per-batch, we must resolve them from a scope.
                 var repository = scope.ServiceProvider.GetRequiredService<IOutboxRepository>();
                 var dlqRepository = scope.ServiceProvider.GetService<IDeadLetterRepository>();
+                var dispatchContextAccessor = _dispatchContextAccessor ?? scope.ServiceProvider.GetService<IOutboxDispatchContextAccessor>();
 
-                // FIX-10 (improved by AUDIT-FIX P1-C): Build the pipeline ONCE per batch when
-                // middlewares are scoped/transient; use the pre-built singleton pipeline when possible.
-                //
-                // Fast path (HasOnlySingletonMiddlewares=true): _cachedPipeline is built once
-                // at construction — zero allocations per batch in the hot path.
-                //
-                // Normal path (scoped/transient middlewares): build the pipeline once per batch
-                // (not once per message as before), creating N closures + N OutboxPipeline objects
-                // per batch iteration where N = number of middlewares.
-                //
-                // The pipeline is safe to reuse across messages in the same batch because:
-                //   1. IBrokerPublisher (_publisher) is a singleton.
-                //   2. Each message invocation passes its own (msg, meta, ct) — no shared mutable state.
                 var pipeline = _cachedPipeline ?? new OutboxPipeline(scope.ServiceProvider.GetServices<IOutboxMiddleware>(), _terminalDelegate);
 
-                foreach (var message in batch)
+                var activeInFlight = _options.EnableAutoLeaseRenewal ? new Dictionary<Guid, OutboxMessage>(batch.Count) : null;
+                Lock? activeGate = activeInFlight is not null ? new Lock() : null;
+                if (activeInFlight is not null)
                 {
-                    if (cancellationToken.IsCancellationRequested) break;
-
-                    var dispatched = await ProcessSingleMessageAsync(
-                        message, pipeline, repository, dlqRepository,
-                        headersCache, cancellationToken).ConfigureAwait(false);
-
-                    if (dispatched)
-                        dispatchedIds.Add(message.Id);
+                    foreach (var m in batch)
+                    {
+                        activeInFlight[m.Id] = m;
+                    }
                 }
 
-                await FlushDispatchedAsync(dispatchedIds, batch, repository, cancellationToken).ConfigureAwait(false);
+                using var heartbeatCts = activeInFlight is not null ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+                int renewalBusy = 0;
+                Task? inFlightRenewalTask = null;
+                ITimer? leaseTimer = null;
+
+                if (activeInFlight is not null && activeGate is not null && heartbeatCts is not null)
+                {
+                    var renewalInterval = _options.LeaseRenewalInterval
+                        ?? TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(50).Ticks, _options.ReclaimTimeout.Ticks / 3));
+
+                    leaseTimer = _timeProvider.CreateTimer(
+                        _ =>
+                        {
+                            if (heartbeatCts.IsCancellationRequested || Interlocked.CompareExchange(ref renewalBusy, 1, 0) != 0)
+                            {
+                                return;
+                            }
+
+                            List<OutboxMessage>? snapshot = null;
+                            lock (activeGate)
+                            {
+                                if (activeInFlight.Count > 0)
+                                {
+                                    snapshot = new List<OutboxMessage>(activeInFlight.Values);
+                                }
+                            }
+
+                            if (snapshot is null || snapshot.Count == 0)
+                            {
+                                Volatile.Write(ref renewalBusy, 0);
+                                return;
+                            }
+
+                            inFlightRenewalTask = RenewBatchLeasesAsync(snapshot, heartbeatCts.Token);
+
+                            async Task RenewBatchLeasesAsync(List<OutboxMessage> toRenew, CancellationToken ct)
+                            {
+                                try
+                                {
+                                    await using var renewalScope = _scopeFactory.CreateAsyncScope();
+                                    var renewalRepo = renewalScope.ServiceProvider.GetRequiredService<IOutboxRepository>();
+                                    await renewalRepo.RenewLeaseAsync(toRenew, _options.ReclaimTimeout, ct).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                }
+                                catch (Exception ex)
+                                {
+                                    _logger.LogWarning(ex, "Background lease renewal failed for {Count} in-flight outbox message(s).", toRenew.Count);
+                                }
+                                finally
+                                {
+                                    Volatile.Write(ref renewalBusy, 0);
+                                }
+                            }
+                        },
+                        state: null,
+                        dueTime: renewalInterval,
+                        period: renewalInterval);
+                }
+
+                try
+                {
+                    foreach (var message in batch)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        var dispatched = await ProcessSingleMessageAsync(
+                            message,
+                            pipeline,
+                            repository,
+                            dlqRepository,
+                            dispatchContextAccessor,
+                            headersCache,
+                            cancellationToken).ConfigureAwait(false);
+
+                        if (dispatched)
+                        {
+                            dispatchedIds.Add(message.Id);
+                        }
+                        else if (activeInFlight is not null && activeGate is not null)
+                        {
+                            lock (activeGate)
+                            {
+                                activeInFlight.Remove(message.Id);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (heartbeatCts is not null)
+                    {
+                        await heartbeatCts.CancelAsync().ConfigureAwait(false);
+                    }
+
+                    if (leaseTimer is not null)
+                    {
+                        await leaseTimer.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    var pendingRenewal = Volatile.Read(ref inFlightRenewalTask);
+                    if (pendingRenewal is not null)
+                    {
+                        await pendingRenewal.ConfigureAwait(false);
+                    }
+
+                    if (dispatchedIds.Count > 0)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            using var graceCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                            await FlushDispatchedAsync(dispatchedIds, batch, repository, graceCts.Token).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await FlushDispatchedAsync(dispatchedIds, batch, repository, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                }
             }
         }
         catch (OperationCanceledException)
@@ -226,37 +341,76 @@ internal sealed class OutboxChannel
         OutboxPipeline pipeline,
         IOutboxRepository repository,
         IDeadLetterRepository? dlqRepository,
+        IOutboxDispatchContextAccessor? dispatchContextAccessor,
         HeadersDeserializationCache headersCache,
         CancellationToken cancellationToken)
     {
-
         DispatchResult result = default;
         bool skipExecution = false;
         string? parentTraceId = null;
         string? parentTraceState = null;
 
-        if (!TryDeserializeHeaders(message, headersCache,
-                out var headers, out parentTraceId, out parentTraceState, out result))
+        if (!TryDeserializeHeaders(
+                message,
+                headersCache,
+                out var headers,
+                out parentTraceId,
+                out parentTraceState,
+                out result))
         {
             skipExecution = true;
         }
 
-        using var activity = skipExecution ? null : OutboxActivitySource.StartDispatchActivity(
-            message.MessageType,
-            message.CorrelationId,
-            parentTraceId,
-            parentTraceState,
-            messageId: message.Id.ToString(),
-            brokerSystemName: _publisher.BrokerSystemName);
+        IBrokerPublisher targetPublisher = _publisher;
+        if (!skipExecution && _brokerSelector is not null)
+        {
+            try
+            {
+                targetPublisher = _brokerSelector.GetPublisher(message);
+            }
+            catch (Exception ex)
+            {
+                result = DispatchResult.FailFatal(ex);
+                skipExecution = true;
+            }
+        }
 
-        var swTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var activity = skipExecution || !OutboxActivitySource.Source.HasListeners()
+            ? null
+            : OutboxActivitySource.StartDispatchActivity(
+                message.MessageType,
+                message.CorrelationId,
+                parentTraceId,
+                parentTraceState,
+                messageId: message.Id.ToString(),
+                brokerSystemName: targetPublisher.BrokerSystemName);
+
+        var swTicks = Stopwatch.GetTimestamp();
 
         if (!skipExecution)
         {
             var metadata = BuildMetadata(message, headers);
-            result = await pipeline.ExecuteAsync(message, metadata, cancellationToken).ConfigureAwait(false);
+            var executionPlane = !string.IsNullOrWhiteSpace(metadata.TenantId) || !string.IsNullOrWhiteSpace(metadata.CompanyId)
+                ? "TENANT"
+                : "CONTROL";
 
-            // P1-FIX: Guard against default(DispatchResult) — if an IBrokerPublisher
+            using var dispatchScope = dispatchContextAccessor?.BeginScope(
+                new OutboxDispatchTenantContext(metadata.TenantId, metadata.CompanyId, executionPlane));
+
+            try
+            {
+                result = await pipeline.ExecuteAsync(message, metadata, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                result = DispatchResult.FailAndRetry(ex);
+            }
+
+            // -FIX: Guard against default(DispatchResult) — if an IBrokerPublisher
             // implementor returns default (Success=false, ShouldRetry=false, Error=null),
             // this is indistinguishable from FailFatal(null). Log a clear warning so
             // implementors can detect the bug instead of silently dead-lettering messages.
@@ -266,8 +420,6 @@ internal sealed class OutboxChannel
             }
             else if (!result.Success && result.Error is null)
             {
-                // P1-FIX: Use source-generated log instead of inline LogWarning to eliminate
-                // params object[] allocation on every call (even when log level is disabled).
                 _logger.InvalidDispatchResultDetected(message.Id, message.MessageType);
                 result = DispatchResult.FailFatal(new InvalidOperationException(
                     $"IBrokerPublisher returned default(DispatchResult) for {message.MessageType}."));
@@ -283,9 +435,12 @@ internal sealed class OutboxChannel
             return true;
         }
 
+        var sanitizedError = result.Error is not null ? _errorSanitizer.Sanitize(result.Error) : "Dispatch failed";
+        activity?.SetStatus(ActivityStatusCode.Error, sanitizedError);
+
         RecordDispatchFailureMetrics(result, message);
-        LogMessageDispatchFailed(message, result);
-        await HandleFailureAsync(message, result, repository, dlqRepository, cancellationToken).ConfigureAwait(false);
+        LogMessageDispatchFailed(message, sanitizedError);
+        await HandleFailureAsync(message, result, sanitizedError, repository, dlqRepository, cancellationToken).ConfigureAwait(false);
         return false;
     }
 
@@ -328,18 +483,39 @@ internal sealed class OutboxChannel
         MetadataEntry[]? entries = null;
 
 
+        string? resolvedCompanyId = message.CompanyId;
+        string? resolvedTenantId = message.TenantId;
+
         if (headers is { Count: > 0 })
         {
             entries = new MetadataEntry[headers.Count];
             int i = 0;
             foreach (var kv in headers)
+            {
                 entries[i++] = new MetadataEntry(kv.Key, kv.Value);
+                if (resolvedCompanyId is null &&
+                    (string.Equals(kv.Key, "x-company-id", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(kv.Key, "company-id", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(kv.Key, "companyid", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(kv.Key, "app.current_company_id", StringComparison.OrdinalIgnoreCase)))
+                {
+                    resolvedCompanyId = kv.Value;
+                }
+                else if (resolvedTenantId is null &&
+                         (string.Equals(kv.Key, "x-tenant-id", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(kv.Key, "tenant-id", StringComparison.OrdinalIgnoreCase)))
+                {
+                    resolvedTenantId = kv.Value;
+                }
+            }
         }
 
         return new OutboxMessageMetadata(
             correlationId: message.CorrelationId,
             causationId: message.CausationId,
             messageType: message.MessageType,
+            tenantId: resolvedTenantId,
+            companyId: resolvedCompanyId,
             entries: entries);
     }
 
@@ -361,19 +537,8 @@ internal sealed class OutboxChannel
         return tags;
     }
 
-    // Stryker disable all : Database retry backoff loop and jitter calculation per ADR-013
     private async ValueTask ExecuteDbWithRetryAsync(Func<CancellationToken, ValueTask> operation, CancellationToken cancellationToken)
     {
-        // G2.2-FIX: Use configurable retry parameters from OutboxDispatcherOptions
-        // instead of hardcoded values. This allows tuning for high-latency DB environments.
-        //
-        // ISSUE-4 FIX: Exponential backoff with ±25% jitter replaces the previous linear
-        // backoff (baseDelayMs * attempt). Rationale:
-        // - Exponential growth (2^(attempt-1)) spreads retries over a wider window.
-        // - ±25% jitter prevents synchronized storm recovery when N concurrent consumers
-        //   all fail simultaneously and retry at exactly the same linear intervals — a
-        //   classic thundering herd scenario during transient DB blips.
-        // - The exponent is capped at 10 (max 1024x base) to bound the upper delay.
         int maxAttempts = _options.DbRetryMaxAttempts;
         int baseDelayMs = _options.DbRetryBaseDelayMs;
         int attempt = 0;
@@ -404,7 +569,6 @@ internal sealed class OutboxChannel
         var delayMs = (int)Math.Max(1, exponentialMs + jitterMs);
         return TimeSpan.FromMilliseconds(delayMs);
     }
-    // Stryker restore all
 
     internal static BoundedChannelOptions CreateChannelOptions(OutboxDispatcherOptions options)
     {
@@ -463,10 +627,8 @@ internal sealed class OutboxChannel
                     headers = cache.LastHeadersDict;
                 }
 
-                // Stryker disable all 
                 headers!.TryGetValue("traceparent", out parentTraceId);
                 headers.TryGetValue("tracestate", out parentTraceState);
-                // Stryker restore all
             }
             return true;
         }
@@ -481,10 +643,16 @@ internal sealed class OutboxChannel
     private async Task HandleFailureAsync(
         OutboxMessage message,
         DispatchResult result,
+        string sanitizedError,
         IOutboxRepository repository,
         IDeadLetterRepository? dlqRepository,
         CancellationToken cancellationToken)
     {
+        using var graceCts = cancellationToken.IsCancellationRequested
+            ? new CancellationTokenSource(TimeSpan.FromSeconds(5))
+            : null;
+        var persistenceToken = graceCts?.Token ?? cancellationToken;
+
         bool isMaxRetriesReached = (message.RetryCount + 1) >= _options.MaxRetryCount;
         bool shouldDeadLetter = !result.ShouldRetry || isMaxRetriesReached;
 
@@ -493,30 +661,22 @@ internal sealed class OutboxChannel
             if (!result.IncrementRetryCount)
             {
                 _logger.MessageDelayedNoRetry(message.Id);
+                var releaseDeliverAt = _timeProvider.GetUtcNow().AddSeconds(5);
+                await ExecuteDbWithRetryAsync(
+                    ct => repository.ReleaseInFlightAsync(new SingleOutboxMessageList(message), releaseDeliverAt, ct),
+                    persistenceToken).ConfigureAwait(false);
                 return;
             }
 
-
             _metrics.RetryAttemptsTotal.Add(1, MessageTypeTag(message.MessageType));
-            var sanitizedError = _errorSanitizer.Sanitize(result.Error!);
-            await ExecuteDbWithRetryAsync(ct => repository.MarkAsFailedAsync(message, sanitizedError, isDeadLetter: false, ct), cancellationToken).ConfigureAwait(false);
+            await ExecuteDbWithRetryAsync(
+                ct => repository.MarkAsFailedAsync(message, sanitizedError, isDeadLetter: false, ct),
+                persistenceToken).ConfigureAwait(false);
             return;
         }
 
-
         _metrics.DeadLettersTotal.Add(1, MessageTypeTag(message.MessageType));
 
-        // P0-FIX: isDeadLetterFinal is always true now.
-        //
-        // Previous behaviour (isDeadLetterFinal = false on DLQ INSERT failure) caused an infinite loop:
-        // the message was left in state=3 (Failed) with retry_count >= MaxRetryCount, but the poller
-        // continued to re-fetch it (state=3 is included in WHERE state IN (0,3)) and the dispatcher
-        // continued to dead-letter it indefinitely.
-        //
-        // Correct behaviour: always mark the outbox row as state=4 (DeadLettered) regardless of whether
-        // the DLQ INSERT succeeds. If the DLQ INSERT fails, the dead-letter record is lost from the DLQ
-        // table, but the message will no longer be re-fetched. Ops are alerted via the DlqInsertFailed
-        // log (level=Error) which includes the message ID so the record can be manually recreated.
         const bool isDeadLetterFinal = true;
         if (dlqRepository != null)
         {
@@ -524,37 +684,21 @@ internal sealed class OutboxChannel
                 message,
                 retryCount: message.RetryCount,
                 reason: GetDlqReason(result),
-                lastError: _errorSanitizer.Sanitize(result.Error!));
+                lastError: sanitizedError);
             try
             {
-                await ExecuteDbWithRetryAsync(ct => dlqRepository.InsertAsync(deadLetterMsg, default, ct), cancellationToken).ConfigureAwait(false);
+                await ExecuteDbWithRetryAsync(ct => dlqRepository.InsertAsync(deadLetterMsg, default, ct), persistenceToken).ConfigureAwait(false);
                 _logger.MessageDeadLettered(message.Id, message.MessageType, message.RetryCount);
             }
             catch (Exception ex)
             {
-                // DLQ INSERT failed — message will still be marked state=4 in the outbox to prevent
-                // infinite reprocessing. The DLQ entry is lost; the log below (level=Error) must be
-                // monitored so that ops can manually recreate the DLQ record if needed.
                 _logger.DlqInsertFailed(ex, message.Id, message.MessageType);
-                // P2-B FIX: Emit a dedicated counter so ops dashboards can alert on DLQ INSERT failures
-                // without relying solely on log scraping. Tag with message_type for root-cause isolation.
-
-                _metrics.DlqInsertFailures.Add(1, new System.Diagnostics.TagList { { "message_type", message.MessageType } });
-
-                // F-04 AUDIT FIX: Emit the full message payload as a structured log fallback so that
-                // log aggregators (Seq, Loki, Elasticsearch, Azure Monitor) can act as a DLQ fallback.
-                // This allows operators to replay dead-lettered messages even when the DLQ table is
-                // unavailable (full, misconfigured, or schema error).
-                //
-                // Guard: Only emit if payload fits within MaxPayloadSizeInBytes to prevent a single
-                // large message from flooding the log pipeline.
-                //
-                // Security note: The payload is written to logs verbatim. Ensure your log aggregator
-                // applies appropriate access controls and retention policies if payloads contain PII.
+                _metrics.DlqInsertFailures.Add(1, MessageTypeTag(message.MessageType));
 
                 if (message.Payload.Length <= _baseOptions.MaxPayloadSizeInBytes)
                 {
-                    var payloadJson = System.Text.Encoding.UTF8.GetString(message.Payload.Span);
+                    var rawPayload = Encoding.UTF8.GetString(message.Payload.Span);
+                    var payloadJson = _errorSanitizer.Sanitize(rawPayload);
                     var dlqReason = GetDlqReason(result);
                     _logger.DlqPayloadFallback(
                         message.Id,
@@ -566,57 +710,92 @@ internal sealed class OutboxChannel
             }
         }
 
-        await ExecuteDbWithRetryAsync(ct => repository.MarkAsFailedAsync(
-            message,
-            _errorSanitizer.Sanitize(result.Error!),
-            isDeadLetter: isDeadLetterFinal,
-            ct), cancellationToken).ConfigureAwait(false);
+        await ExecuteDbWithRetryAsync(
+            ct => repository.MarkAsFailedAsync(
+                message,
+                sanitizedError,
+                isDeadLetter: isDeadLetterFinal,
+                ct),
+            persistenceToken).ConfigureAwait(false);
     }
-
-
-
 
     internal static void ParseHeadersFast(ReadOnlySpan<byte> span, Dictionary<string, string> headers)
     {
-        if (span.IsEmpty) return;
-        var reader = new System.Text.Json.Utf8JsonReader(span);
-        reader.Read();
-        if (reader.TokenType != System.Text.Json.JsonTokenType.StartObject)
+        if (span.IsEmpty)
+        {
+            return;
+        }
+
+        var reader = new Utf8JsonReader(span);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
         {
             return;
         }
 
         while (reader.Read())
         {
-            if (reader.TokenType == System.Text.Json.JsonTokenType.EndObject)
+            if (reader.TokenType == JsonTokenType.EndObject)
             {
                 break;
             }
 
-            var key = reader.GetString();
-            reader.Read();
-            if (reader.TokenType == System.Text.Json.JsonTokenType.String)
+            if (reader.TokenType != JsonTokenType.PropertyName)
             {
-                var value = reader.GetString();
-                headers[key!] = value!;
+                continue;
             }
-            else if (reader.TokenType is System.Text.Json.JsonTokenType.StartObject or System.Text.Json.JsonTokenType.StartArray)
+
+            var key = reader.GetString();
+            if (!reader.Read())
             {
-                reader.Skip();
+                break;
+            }
+
+            if (key is null)
+            {
+                if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                {
+                    reader.Skip();
+                }
+
+                continue;
+            }
+
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.String:
+                    headers[key] = reader.GetString()!;
+                    break;
+                case JsonTokenType.Number:
+                    headers[key] = Encoding.UTF8.GetString(reader.ValueSpan);
+                    break;
+                case JsonTokenType.True:
+                    headers[key] = "true";
+                    break;
+                case JsonTokenType.False:
+                    headers[key] = "false";
+                    break;
+                case JsonTokenType.Null:
+                    break;
+                case JsonTokenType.StartObject:
+                case JsonTokenType.StartArray:
+                    reader.Skip();
+                    break;
             }
         }
     }
 
-    // Stryker disable all : Micro-batch timer window per ADR-013
-    internal void FillBatchFast(List<OutboxMessage> batch, long startTicks)
+    internal void FillBatchFast(List<OutboxMessage> batch, long startTimestamp)
     {
-        while (batch.Count < 100)
+        int maxBatchSize = Math.Min(100, Math.Max(1, _options.BatchSize));
+        while (batch.Count < maxBatchSize)
         {
             if (_channel.Reader.TryRead(out var msg))
             {
                 batch.Add(msg);
-                if (Environment.TickCount64 - startTicks >= 50)
+                if (!(_timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds < 50))
+                {
                     break;
+                }
             }
             else
             {
@@ -624,24 +803,24 @@ internal sealed class OutboxChannel
             }
         }
     }
-    // Stryker restore all
 
     private void RecordDispatchFailureMetrics(DispatchResult result, OutboxMessage message)
     {
         if (_includeMessageTypeTag)
         {
-            _metrics.DispatchFailures.Add(1,
-                new System.Diagnostics.TagList
+            _metrics.DispatchFailures.Add(
+                1,
+                new TagList
                 {
                     { "error.type", result.ShouldRetry ? "transient" : "fatal" },
-                    // Stryker disable once all 
                     { "message_type", message.MessageType }
                 });
         }
         else
         {
-            _metrics.DispatchFailures.Add(1,
-                new System.Diagnostics.TagList
+            _metrics.DispatchFailures.Add(
+                1,
+                new TagList
                 {
                     { "error.type", result.ShouldRetry ? "transient" : "fatal" }
                 });
@@ -650,32 +829,29 @@ internal sealed class OutboxChannel
 
     private void RecordProcessMetrics(OutboxMessage message, bool skipExecution, long swTicks)
     {
-        var elapsed = skipExecution ? default : System.Diagnostics.Stopwatch.GetElapsedTime(swTicks);
+        var elapsed = skipExecution ? default : Stopwatch.GetElapsedTime(swTicks);
         var elapsedSecs = elapsed.TotalSeconds;
 
-        // Stryker disable once all 
         _metrics.DispatchDuration.Record(
             elapsedSecs,
             MessageTypeTag(message.MessageType));
 
-        // Stryker disable once all 
+        var queueDurationSecs = Math.Max(0.0, (_timeProvider.GetUtcNow() - message.CreatedAt).TotalSeconds);
         _metrics.QueueDuration.Record(
-            (DateTimeOffset.UtcNow - message.CreatedAt).TotalSeconds,
+            queueDurationSecs,
             MessageTypeTag(message.MessageType));
     }
 
     private void LogMessageDispatched(OutboxMessage message, long swTicks)
     {
-        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(swTicks);
+        var elapsed = Stopwatch.GetElapsedTime(swTicks);
         _logger.MessageDispatched(message.Id, message.MessageType, (long)elapsed.TotalMilliseconds);
     }
 
-    // Stryker disable all : Logging helper per ADR-013
-    private void LogMessageDispatchFailed(OutboxMessage message, DispatchResult result)
+    private void LogMessageDispatchFailed(OutboxMessage message, string sanitizedError)
     {
-        _logger.MessageDispatchFailed(result.Error!, message.Id, message.MessageType);
+        _logger.MessageDispatchFailed(new InvalidOperationException(sanitizedError), message.Id, message.MessageType);
     }
-    // Stryker restore all
 }
 
 

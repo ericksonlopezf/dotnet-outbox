@@ -1,0 +1,28 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Inbox.PostgreSql</AssemblyName>
+    <RootNamespace>EricksonLopez.Inbox.PostgreSql</RootNamespace>
+    <Description>PostgreSQL Row-Level Security (RLS)-aware two-phase consumer Inbox store for EricksonLopez.Inbox using atomic lease-fenced ON CONFLICT deduplication.</Description>
+    <PackageTags>$(CommonPackageTags);inbox;idempotency;deduplication;postgresql;npgsql;rls;native-aot</PackageTags>
+    <IsPackable>true</IsPackable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+</Project>

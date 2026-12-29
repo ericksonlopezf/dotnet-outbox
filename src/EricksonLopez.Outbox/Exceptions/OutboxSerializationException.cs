@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when the serialization of a message payload fails during the outbox processing.
+/// Represents the exception thrown when the serialization of a message payload fails during outbox processing.
 /// </summary>
 public sealed class OutboxSerializationException : OutboxException
 {

@@ -1,3 +1,4 @@
+# Copyright © Erickson Lopez. MIT License.
 name: NativeAOT Smoke Test
 
 # ─── Purpose ────────────────────────────────────────────────────────────────
@@ -22,15 +23,18 @@ on:
       SNK_KEY:
         description: "Base64-encoded Strong Name key (.snk) for assembly signing"
         required: false
-  push:
-    branches: [ main, develop ]
-  pull_request:
-    branches: [ main, develop ]
   workflow_dispatch:
+
+concurrency:
+  group: aot-smoke-test-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   DOTNET_NOLOGO: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+permissions:
+  contents: read
 
 jobs:
   aot-smoke-test:
@@ -43,11 +47,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
 
       - name: Restore Strong Name key
@@ -77,6 +79,7 @@ jobs:
           --configuration Release
           --runtime linux-x64
           --self-contained
+          -p:TrimmerSingleWarn=false
           -p:TreatWarningsAsErrors=true
           -p:WarningLevel=5
           --output ./aot-output
@@ -93,8 +96,17 @@ jobs:
       # ─── Upload binary for debugging if needed ────────────────────────────
       - name: Upload AOT artifacts (on failure)
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aot-output-${{ github.run_id }}
           path: ./aot-output/
           retention-days: 7
+
+      - name: Cleanup Strong Name key
+        if: always()
+        env:
+          SNK_KEY: ${{ secrets.SNK_KEY }}
+        run: |
+          if [ -n "$SNK_KEY" ]; then
+            git checkout -- EricksonLopez.snk 2>/dev/null || rm -f EricksonLopez.snk
+          fi

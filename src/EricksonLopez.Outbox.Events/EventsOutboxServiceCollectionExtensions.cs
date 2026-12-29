@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using EricksonLopez.Events.Contracts;
+using EricksonLopez.Outbox.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -13,16 +14,18 @@ namespace EricksonLopez.Outbox.Events;
 public static class EventsOutboxServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the <see cref="OutboxEventPublisher"/> as the implementation for <see cref="IEventPublisher"/>.
+    /// Registers the <see cref="OutboxEventPublisher"/> as the implementation for <see cref="IEventPublisher"/>,
+    /// bridging <see cref="IOutboxTransactionContextAccessor"/> when no custom <see cref="IOutboxTransactionProvider"/> is registered.
     /// </summary>
     /// <param name="services">The <see cref="IServiceCollection"/> to configure.</param>
     /// <returns>The configured <see cref="IServiceCollection"/> instance.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddOutboxEventPublisher(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddSingleton<IOutboxTransactionProvider, NullOutboxTransactionProvider>();
+        services.TryAddSingleton<IOutboxTransactionContextAccessor, AmbientOutboxTransactionContextAccessor>();
+        services.TryAddSingleton<IOutboxTransactionProvider, AmbientOutboxTransactionProvider>();
         services.AddScoped<IEventPublisher, OutboxEventPublisher>();
         return services;
     }
@@ -33,7 +36,7 @@ public static class EventsOutboxServiceCollectionExtensions
     /// <typeparam name="TTransactionProvider">The type of the custom transaction provider.</typeparam>
     /// <param name="services">The <see cref="IServiceCollection"/> to configure.</param>
     /// <returns>The configured <see cref="IServiceCollection"/> instance.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddOutboxEventPublisher<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TTransactionProvider>(this IServiceCollection services)
         where TTransactionProvider : class, IOutboxTransactionProvider
     {

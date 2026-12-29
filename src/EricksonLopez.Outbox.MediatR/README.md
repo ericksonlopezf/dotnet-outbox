@@ -1,19 +1,62 @@
-<!-- Copyright © Erickson Lopez. MIT License. -->
-
 # EricksonLopez.Outbox.MediatR
 
-> **Warning: Legacy Transitional Bridge & Non-AOT Package**  
-> This package is provided strictly as a transitional adapter for legacy codebases using MediatR with `EricksonLopez.Outbox`.
+Legacy transitional `MediatR` `INotificationPublisher` bridge for `EricksonLopez.Outbox` targeting `net10.0`. Because third-party `MediatR` relies on runtime reflection and dynamic type activation, this package is **not Native AOT or trim compatible** (`<IsAotCompatible>false</IsAotCompatible>`, `<IsTrimmable>false</IsTrimmable>`) and is deprecated in favor of `EricksonLopez.Outbox.Mediator` per [ADR-036](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/adr/036-legacy-mediatr-adapter-non-aot-deprecation.md).
 
-## Overview
-`EricksonLopez.Outbox.MediatR` integrates `MediatR` notification publishing with the transactional Outbox pipeline.
+> **Full Ecosystem Documentation:** [Repository README](https://github.com/ericksonlopezf/dotnet-outbox#readme) | [Official Docs](https://github.com/ericksonlopezf/dotnet-outbox/tree/main/docs) | [Web Portal](https://ericksonlopez.dev/outbox)
 
-## AOT & Trimming Compatibility Notice
-- **Native AOT Compatible**: `No` (`<IsAotCompatible>false</IsAotCompatible>`)
-- **Trimmable**: `No` (`<IsTrimmable>false</IsTrimmable>`)
-- **Technical Rationale**: Third-party `MediatR` depends on runtime reflection and dynamic type activation.
+## Installation
 
-## Migration & Deprecation Roadmap
-1. **Current Status**: Maintenance mode for legacy compatibility.
-2. **Recommended Target**: Migrate to [`EricksonLopez.Outbox.Mediator`](https://github.com/ericksonlopezf/dotnet-outbox) paired with [`EricksonLopez.Mediator`](https://github.com/ericksonlopezf/dotnet-mediator) for zero-allocation, source-generated, Native AOT-first dispatching.
-3. **Deprecation Plan**: This package will be marked as `[Obsolete]` in upcoming major releases once full ecosystem migration to `EricksonLopez.Mediator` is finalized.
+```bash
+dotnet add package EricksonLopez.Outbox.MediatR
+```
+
+> **Legacy Caveat ([ADR-036](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/adr/036-legacy-mediatr-adapter-non-aot-deprecation.md)):** For new services and all Native AOT (`PublishAot=true`) deployments, install [`EricksonLopez.Outbox.Mediator`](https://www.nuget.org/packages/EricksonLopez.Outbox.Mediator) paired with [`EricksonLopez.Mediator`](https://www.nuget.org/packages/EricksonLopez.Mediator) instead of `EricksonLopez.Outbox.MediatR`.
+
+## Quick Start
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Contracts;
+using EricksonLopez.Outbox.MediatR;
+using EricksonLopez.Outbox.Persistence;
+using MediatR;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MyApp.Notifications;
+
+[OutboxMessage("order.created.v1")]
+public sealed record OrderCreatedNotification(Guid Id, Guid OrderId) : INotification;
+
+public static class OutboxMediatRSetup
+{
+    public static void ConfigureServices(IServiceCollection services)
+    {
+        services.AddOutbox();
+        services.AddMediatR(cfg => cfg.RegisterServicesFromAssemblyContaining<OrderCreatedNotification>());
+
+        // Replaces MediatR's INotificationPublisher with OutboxNotificationPublisher (non-AOT)
+        services.AddOutboxMediatRPublisher();
+    }
+
+    public static async Task PublishWithinTransactionAsync(
+        IPublisher publisher,
+        IOutboxTransactionContextAccessor txAccessor,
+        IOutboxTransactionContext txContext,
+        OrderCreatedNotification notification,
+        CancellationToken ct)
+    {
+        using var scope = txAccessor.BeginScope(txContext);
+        await publisher.Publish(notification, ct);
+    }
+}
+```
+
+## Key Types & Capabilities
+
+| Type / Extension | Responsibility | Native AOT |
+|---|---|:---:|
+| `OutboxMediatRServiceCollectionExtensions` | Registers `IOutboxTransactionContextAccessor` and replaces `INotificationPublisher` with `OutboxNotificationPublisher` via `AddOutboxMediatRPublisher()`. | ❌ Non-AOT (`IsAotCompatible=false`) |
+| `OutboxNotificationPublisher` | Persists `INotification` instances marked with `[OutboxMessage]` (or resolved via `IOutboxMessageTypeResolver`) into `IOutbox` within the active `IOutboxTransactionContext`, then invokes in-process MediatR handlers. | ❌ Non-AOT (`IsAotCompatible=false`) |

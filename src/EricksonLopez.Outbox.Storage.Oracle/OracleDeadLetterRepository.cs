@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.Outbox;
@@ -17,6 +18,7 @@ namespace EricksonLopez.Outbox.Storage.Oracle;
 public sealed class OracleDeadLetterRepository : IDeadLetterRepository
 {
     private readonly Func<IDbConnection> _connectionFactory;
+    private readonly bool _allowAbstractDbTypes;
     private readonly string _insertSql;
     private readonly string _getSql;
     private readonly string _deleteSql;
@@ -30,16 +32,33 @@ public sealed class OracleDeadLetterRepository : IDeadLetterRepository
     /// </summary>
     /// <param name="connectionFactory">The factory that creates Oracle connections.</param>
     /// <param name="options">The outbox runtime options.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/></exception>
-
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The configured schema or table name in <paramref name="options"/> contains invalid characters.</exception>
     public OracleDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options)
+        : this(connectionFactory, options, allowAbstractDbTypes: false)
+    {
+    }
+
+    internal static OracleDeadLetterRepository CreateForTesting(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options) =>
+        new(connectionFactory, options, allowAbstractDbTypes: true);
+
+    private OracleDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options, bool allowAbstractDbTypes)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         ArgumentNullException.ThrowIfNull(options);
+        _allowAbstractDbTypes = allowAbstractDbTypes;
+
+        var rawSchema = options.CurrentValue.SchemaName;
+        var rawTable = options.CurrentValue.TableName;
 
         // Stryker disable all 
-        var schema = string.IsNullOrWhiteSpace(options.CurrentValue.SchemaName) ? "" : options.CurrentValue.SchemaName.ToUpperInvariant();
-        var table = (options.CurrentValue.TableName + "_DEAD_LETTERS").ToUpperInvariant();
+        if (!string.IsNullOrWhiteSpace(rawSchema) && !System.Text.RegularExpressions.Regex.IsMatch(rawSchema, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+            throw new ArgumentException("Schema name contains invalid characters.", nameof(options));
+        if (string.IsNullOrEmpty(rawTable) || !System.Text.RegularExpressions.Regex.IsMatch(rawTable, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+            throw new ArgumentException("Table name contains invalid characters.", nameof(options));
+
+        var schema = string.IsNullOrWhiteSpace(rawSchema) ? "" : rawSchema.ToUpperInvariant();
+        var table = (rawTable + "_DEAD_LETTERS").ToUpperInvariant();
         var fullTableName = string.IsNullOrEmpty(schema) ? $"\"{table}\"" : $"\"{schema}\".\"{table}\"";
         // Stryker restore all
 
@@ -62,40 +81,35 @@ public sealed class OracleDeadLetterRepository : IDeadLetterRepository
     }
 
     /// <inheritdoc/>
-
     public async ValueTask InsertAsync(
         DeadLetterMessage message,
         IOutboxTransactionContext? transaction = default,
         CancellationToken cancellationToken = default)
     {
-        OracleConnection? conn = null;
-        OracleTransaction? tx = null;
+        DbConnection? conn = null;
+        DbTransaction? tx = null;
         bool disposeConn = false;
 
         if (transaction != null)
         {
-            conn = (transaction.Connection as OracleConnection);
-            tx = (transaction.Transaction as OracleTransaction);
+            conn = transaction.Connection as DbConnection;
+            if (conn is not null && !_allowAbstractDbTypes && conn is not OracleConnection)
+            {
+                conn = null;
+            }
+
+            tx = transaction.Transaction as DbTransaction;
         }
         else
         {
-            conn = (OracleConnection)_connectionFactory();
+            conn = CreateConnection();
             disposeConn = true;
             await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
 
         try
         {
-            using var cmd = new OracleCommand(_insertSql, conn);
-            // Stryker disable all 
-            cmd.BindByName = true;
-            // Stryker restore all
-            // Stryker disable all 
-            if (tx != null)
-            {
-                cmd.Transaction = tx;
-            }
-            // Stryker restore all
+            await using var cmd = CreateCommand(_insertSql, conn!, tx);
 
             cmd.Parameters.Add(new OracleParameter("Id", OracleDbType.Varchar2) { Value = message.Id.ToString("N") });
             cmd.Parameters.Add(new OracleParameter("OriginalMessageId", OracleDbType.Varchar2) { Value = message.OriginalMessageId.ToString("N") });
@@ -131,12 +145,9 @@ public sealed class OracleDeadLetterRepository : IDeadLetterRepository
         DateTimeOffset? after = null,
         CancellationToken cancellationToken = default)
     {
-        using var conn = (OracleConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new OracleCommand(_getSql, conn);
-        // Stryker disable all 
-        cmd.BindByName = true;
-        // Stryker restore all
+        await using var cmd = CreateCommand(_getSql, conn, tx: null);
         cmd.Parameters.Add(new OracleParameter("After", OracleDbType.TimeStampTZ) { Value = (object?)after ?? DBNull.Value });
         cmd.Parameters.Add(new OracleParameter("Limit", OracleDbType.Int32) { Value = limit });
 
@@ -168,12 +179,9 @@ public sealed class OracleDeadLetterRepository : IDeadLetterRepository
     /// <inheritdoc/>
     public async ValueTask DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        using var conn = (OracleConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new OracleCommand(_deleteSql, conn);
-        // Stryker disable all 
-        cmd.BindByName = true;
-        // Stryker restore all
+        await using var cmd = CreateCommand(_deleteSql, conn, tx: null);
         cmd.Parameters.Add(new OracleParameter("Id", OracleDbType.Varchar2) { Value = id.ToString("N") });
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -181,14 +189,39 @@ public sealed class OracleDeadLetterRepository : IDeadLetterRepository
     /// <inheritdoc/>
     public async ValueTask PurgeAsync(DateTimeOffset olderThan, CancellationToken cancellationToken = default)
     {
-        using var conn = (OracleConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new OracleCommand(_purgeSql, conn);
-        // Stryker disable all 
-        cmd.BindByName = true;
-        // Stryker restore all
+        await using var cmd = CreateCommand(_purgeSql, conn, tx: null);
         cmd.Parameters.Add(new OracleParameter("OlderThan", OracleDbType.TimeStampTZ) { Value = olderThan });
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private DbConnection CreateConnection()
+    {
+        var raw = _connectionFactory();
+        if (raw is not DbConnection dbConn || (!_allowAbstractDbTypes && raw is not OracleConnection))
+        {
+            throw new InvalidOperationException("Connection must be an OracleConnection.");
+        }
+
+        return dbConn;
+    }
+
+    private static DbCommand CreateCommand(string sql, DbConnection conn, DbTransaction? tx)
+    {
+        var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        if (cmd is OracleCommand oraCmd)
+        {
+            oraCmd.BindByName = true;
+        }
+
+        if (tx is not null)
+        {
+            cmd.Transaction = tx;
+        }
+
+        return cmd;
     }
 }
 

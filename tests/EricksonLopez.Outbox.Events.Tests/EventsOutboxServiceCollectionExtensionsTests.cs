@@ -1,7 +1,9 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
+using System.Threading.Tasks;
 using AwesomeAssertions;
 using EricksonLopez.Events.Contracts;
+using EricksonLopez.Events.Identifiers;
 using EricksonLopez.Outbox.Events;
 using EricksonLopez.Outbox.Persistence;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +18,12 @@ public sealed class EventsOutboxServiceCollectionExtensionsTests
     private sealed class CustomTestTransactionProvider : IOutboxTransactionProvider
     {
         public IOutboxTransactionContext? CurrentTransaction => null;
+    }
+
+    private sealed record SampleAmbientEvent(string Name) : IIntegrationEvent
+    {
+        public EventId Id { get; init; } = EventId.New();
+        public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
     }
 
     [Fact]
@@ -35,7 +43,7 @@ public sealed class EventsOutboxServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void AddOutboxEventPublisher_RegistersNullTransactionProviderAndEventPublisher()
+    public void AddOutboxEventPublisher_RegistersAmbientTransactionProviderAndEventPublisher()
     {
         var services = new ServiceCollection();
         services.AddSingleton(Substitute.For<IOutbox>());
@@ -46,11 +54,57 @@ public sealed class EventsOutboxServiceCollectionExtensionsTests
 
         var txProvider = scope.ServiceProvider.GetService<IOutboxTransactionProvider>();
         txProvider.Should().NotBeNull();
-        txProvider.Should().BeOfType<NullOutboxTransactionProvider>();
+        txProvider.Should().BeOfType<AmbientOutboxTransactionProvider>();
+        txProvider!.CurrentTransaction.Should().BeNull();
 
         var publisher = scope.ServiceProvider.GetService<IEventPublisher>();
         publisher.Should().NotBeNull();
         publisher.Should().BeOfType<OutboxEventPublisher>();
+    }
+
+    [Fact]
+    public async Task AddOutboxEventPublisher_WhenAmbientTransactionScopeActive_FlowsTransactionIntoPublisher()
+    {
+        var outbox = Substitute.For<IOutbox>();
+        var txContext = Substitute.For<IOutboxTransactionContext>();
+
+        var services = new ServiceCollection();
+        services.AddSingleton(outbox);
+        services.AddOutboxEventPublisher();
+
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        var accessor = scope.ServiceProvider.GetRequiredService<IOutboxTransactionContextAccessor>();
+        var publisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
+        var evt = new SampleAmbientEvent("order.created");
+
+        using (accessor.BeginScope(txContext))
+        {
+            await publisher.PublishAsync(evt);
+        }
+
+        await outbox.Received(1).StoreAsync(
+            evt,
+            txContext,
+            Arg.Is<OutboxMessageMetadata>(m => m.MessageType == null && m.GetValue("x-event-id") == evt.Id.ToString()),
+            null,
+            default);
+    }
+
+    [Fact]
+    public void AddOutboxEventPublisher_WhenCustomProviderAlreadyRegistered_PreservesCustomProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<IOutbox>());
+        services.AddScoped<IOutboxTransactionProvider, CustomTestTransactionProvider>();
+        services.AddOutboxEventPublisher();
+
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        var txProvider = scope.ServiceProvider.GetService<IOutboxTransactionProvider>();
+        txProvider.Should().BeOfType<CustomTestTransactionProvider>();
     }
 
     [Fact]

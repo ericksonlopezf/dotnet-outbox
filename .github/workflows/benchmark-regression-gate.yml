@@ -1,11 +1,11 @@
-# Copyright Â© Erickson Lopez. MIT License.
+# Copyright © Erickson Lopez. MIT License.
 name: Benchmark Regression Gate
 
-# â”€â”€â”€ Purpose â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Purpose ──────────────────────────────────────────────────────────────────
 # Runs BenchmarkDotNet against the PR branch and validates against strict gates:
 #   1. Heap Invariant: Zero-allocation on hot path combinators (0 B allocated).
 #   2. Latency Threshold: Mean latency regression must not exceed 5% vs baseline.
-# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ──────────────────────────────────────────────────────────────────────────────
 
 on:
   pull_request:
@@ -26,6 +26,9 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   REGRESSION_THRESHOLD: ${{ inputs.threshold || '5' }}
 
+permissions:
+  contents: read
+
 jobs:
   benchmark-gate:
     name: Benchmark Regression Check
@@ -38,11 +41,9 @@ jobs:
           fetch-depth: 0
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
 
       - name: Restore Strong Name key
@@ -82,7 +83,7 @@ jobs:
 
       - name: Upload PR benchmark results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-benchmark-results-${{ github.run_id }}
           path: benchmarks/pr-results/

@@ -11,6 +11,9 @@ using EricksonLopez.Outbox.Storage.MongoDb;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Clusters;
+using MongoDB.Driver.Core.Connections;
+using MongoDB.Driver.Core.Servers;
 using NSubstitute;
 using Xunit;
 
@@ -43,7 +46,7 @@ public class MongoDbOutboxRepositoryTests
     }
 
     [Fact]
-    public async Task InsertAsync_WithoutTransaction_CallsInsertOneAsyncWithAllFields()
+    public async Task InsertAsync_WithoutMongoTransaction_ThrowsInvalidOperationException()
     {
         var repo = new MongoDbOutboxRepository(_database);
         var created = DateTimeOffset.UtcNow.AddMinutes(-5);
@@ -66,25 +69,9 @@ public class MongoDbOutboxRepositoryTests
         };
 
         var tx = Substitute.For<IOutboxTransactionContext>();
-        await repo.InsertAsync(msg, tx, CancellationToken.None);
+        var act = async () => await repo.InsertAsync(msg, tx, CancellationToken.None);
 
-        await _collection.Received(1).InsertOneAsync(
-            Arg.Is<BsonDocument>(doc =>
-                doc["_id"].AsString == msg.Id.ToString() &&
-                doc["message_type"].AsString == "order.created" &&
-                doc["payload"].AsBsonBinaryData.Bytes.Length == 3 &&
-                doc["headers"].AsBsonBinaryData.Bytes.Length == 9 &&
-                doc["correlation_id"].AsString == "corr-1" &&
-                doc["causation_id"].AsString == "caus-1" &&
-                doc["tenant_id"].AsString == "tenant-42" &&
-                doc["state"].AsInt32 == 0 &&
-                doc["retry_count"].AsInt32 == 0 &&
-                doc.Contains("created_at") &&
-                doc.Contains("deliver_at") &&
-                !doc.Contains("processed_at") &&
-                !doc.Contains("error")),
-            Arg.Any<InsertOneOptions>(),
-            Arg.Any<CancellationToken>());
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
@@ -107,6 +94,7 @@ public class MongoDbOutboxRepositoryTests
             "some error");
 
         var session = Substitute.For<IClientSessionHandle>();
+        session.IsInTransaction.Returns(true);
         var mongoTx = new MongoDbTransactionContext(session);
 
         await repo.InsertAsync(msg, mongoTx, CancellationToken.None);
@@ -119,8 +107,8 @@ public class MongoDbOutboxRepositoryTests
                 doc["retry_count"].AsInt32 == 1 &&
                 doc["error"].AsString == "some error" &&
                 doc.Contains("processed_at") &&
-                doc["correlation_id"].AsString == BsonNull.Value.ToString() &&
-                doc["causation_id"].AsString == BsonNull.Value.ToString() &&
+                doc["correlation_id"].IsBsonNull &&
+                doc["causation_id"].IsBsonNull &&
                 !doc.Contains("deliver_at") &&
                 !doc.Contains("tenant_id")),
             Arg.Any<InsertOneOptions>(),
@@ -131,18 +119,21 @@ public class MongoDbOutboxRepositoryTests
     public async Task InsertBatchAsync_WhenEmpty_ReturnsWithoutCallingCollection()
     {
         var repo = new MongoDbOutboxRepository(_database);
-        var tx = Substitute.For<IOutboxTransactionContext>();
+        var session = Substitute.For<IClientSessionHandle>();
+        session.IsInTransaction.Returns(true);
+        var tx = new MongoDbTransactionContext(session);
 
         await repo.InsertBatchAsync(ReadOnlyMemory<OutboxMessage>.Empty, tx, CancellationToken.None);
 
         await _collection.DidNotReceive().InsertManyAsync(
+            Arg.Any<IClientSessionHandle>(),
             Arg.Any<IEnumerable<BsonDocument>>(),
             Arg.Any<InsertManyOptions>(),
             Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task InsertBatchAsync_WithoutTransaction_CallsInsertManyAsync()
+    public async Task InsertBatchAsync_WithoutMongoTransaction_ThrowsInvalidOperationException()
     {
         var repo = new MongoDbOutboxRepository(_database);
         var msg1 = new OutboxMessage(Guid.NewGuid(), "type1", new byte[] { 1 }, null, null, ReadOnlyMemory<byte>.Empty, DateTimeOffset.UtcNow, null, null, 0, 0, null);
@@ -150,12 +141,9 @@ public class MongoDbOutboxRepositoryTests
         var messages = new[] { msg1, msg2 };
 
         var tx = Substitute.For<IOutboxTransactionContext>();
-        await repo.InsertBatchAsync(messages, tx, CancellationToken.None);
+        var act = async () => await repo.InsertBatchAsync(messages, tx, CancellationToken.None);
 
-        await _collection.Received(1).InsertManyAsync(
-            Arg.Is<IEnumerable<BsonDocument>>(docs => docs.Count() == 2),
-            Arg.Any<InsertManyOptions>(),
-            Arg.Any<CancellationToken>());
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
@@ -166,6 +154,7 @@ public class MongoDbOutboxRepositoryTests
         var messages = new[] { msg };
 
         var session = Substitute.For<IClientSessionHandle>();
+        session.IsInTransaction.Returns(true);
         var mongoTx = new MongoDbTransactionContext(session);
 
         await repo.InsertBatchAsync(messages, mongoTx, CancellationToken.None);
@@ -198,7 +187,7 @@ public class MongoDbOutboxRepositoryTests
         await repo.MarkAsDispatchedAsync(new[] { msg }, CancellationToken.None);
 
         await _collection.Received(1).UpdateManyAsync(
-            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render()["_id"]["$in"].AsBsonArray.Contains(id.ToString())),
+            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render().ToString().Contains(id.ToString())),
             Arg.Is<UpdateDefinition<BsonDocument>>(u =>
                 u.Render()["$set"]["state"].AsInt32 == 2 &&
                 u.Render()["$set"].AsBsonDocument.Contains("processed_at") &&
@@ -218,7 +207,7 @@ public class MongoDbOutboxRepositoryTests
         await repo.MarkAsDispatchedAsync(new[] { msg }, CancellationToken.None);
 
         await _collection.Received(1).DeleteManyAsync(
-            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render()["_id"]["$in"].AsBsonArray.Contains(id.ToString())),
+            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render().ToString().Contains(id.ToString())),
             Arg.Any<CancellationToken>());
     }
 
@@ -241,7 +230,7 @@ public class MongoDbOutboxRepositoryTests
         await repo.MarkAsFailedAsync(new[] { msg }, "network timeout", isDeadLetter: false, CancellationToken.None);
 
         await _collection.Received(1).UpdateManyAsync(
-            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render()["_id"]["$in"].AsBsonArray.Contains(id.ToString())),
+            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render().ToString().Contains(id.ToString())),
             Arg.Is<UpdateDefinition<BsonDocument>>(u =>
                 u.Render()["$set"]["state"].AsInt32 == 3 &&
                 u.Render()["$set"]["error"].AsString == "network timeout" &&
@@ -261,7 +250,7 @@ public class MongoDbOutboxRepositoryTests
         await repo.MarkAsFailedAsync(new[] { msg }, "fatal serialization error", isDeadLetter: true, CancellationToken.None);
 
         await _collection.Received(1).UpdateManyAsync(
-            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render()["_id"]["$in"].AsBsonArray.Contains(id.ToString())),
+            Arg.Is<FilterDefinition<BsonDocument>>(f => f.Render().ToString().Contains(id.ToString())),
             Arg.Is<UpdateDefinition<BsonDocument>>(u =>
                 u.Render()["$set"]["state"].AsInt32 == 4 &&
                 u.Render()["$set"]["error"].AsString == "fatal serialization error" &&
@@ -529,5 +518,318 @@ public class MongoDbOutboxRepositoryTests
         msg.Error.Should().BeNull();
         msg.Status.Should().Be(OutboxMessageStatus.Pending);
         msg.RetryCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task RenewLeaseAsync_And_ReleaseInFlightAsync_EnforceFencingTokenAndValidateArguments()
+    {
+        var repo = new MongoDbOutboxRepository(_database);
+
+        Func<Task> actNull = async () => await repo.RenewLeaseAsync(null!, TimeSpan.FromSeconds(30));
+        await actNull.Should().ThrowAsync<ArgumentNullException>();
+
+        Func<Task> actZero = async () => await repo.RenewLeaseAsync(Array.Empty<OutboxMessage>(), TimeSpan.Zero);
+        await actZero.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        (await repo.RenewLeaseAsync(Array.Empty<OutboxMessage>(), TimeSpan.FromSeconds(30))).Should().Be(0);
+
+        var id = Guid.NewGuid();
+        var fencedMsg = new OutboxMessage(
+            id, "order.created", Array.Empty<byte>(), null, null, ReadOnlyMemory<byte>.Empty,
+            DateTimeOffset.UtcNow, null, null, OutboxMessageStatus.InFlight, 0, null)
+        {
+            FencingToken = 4L
+        };
+
+        var updateResult = Substitute.For<UpdateResult>();
+        updateResult.ModifiedCount.Returns(1);
+
+        _collection.UpdateManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render().ToString().Contains(id.ToString()) &&
+                f.Render()["fencing_token"].AsInt64 == 4L &&
+                f.Render()["state"].AsInt32 == 1),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"].AsBsonDocument.Contains("updated_at")),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(updateResult));
+
+        var renewed = await repo.RenewLeaseAsync([fencedMsg], TimeSpan.FromSeconds(30));
+        renewed.Should().Be(1);
+
+        var deliverAt = DateTimeOffset.UtcNow.AddMinutes(2);
+        await repo.ReleaseInFlightAsync([fencedMsg], deliverAt);
+
+        await _collection.Received(1).UpdateManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render().ToString().Contains(id.ToString()) &&
+                f.Render()["fencing_token"].AsInt64 == 4L),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["state"].AsInt32 == 0 &&
+                u.Render()["$set"].AsBsonDocument.Contains("updated_at") &&
+                u.Render()["$set"]["owner_id"].IsBsonNull &&
+                u.Render()["$set"].AsBsonDocument.Contains("deliver_at")),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task AllRemainingMongoPaths_GuardsFilterUpdatesMixedFencingPurgeAndBsonRoundtrip_Verified()
+    {
+        var clock = new StubTimeProvider(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
+        var opts = Options.Create(new OutboxRuntimeOptions
+        {
+            InstanceId = "mongo-w1",
+            DeleteOnDispatch = false,
+            MaxMessageAge = TimeSpan.FromMinutes(30),
+            MaxBackoffSeconds = 100000,
+            MaxRetryCount = 0
+        });
+        var repo = new MongoDbOutboxRepository(_database, opts, clock);
+
+        // Null guards & non-positive limits
+        var session = Substitute.For<IClientSessionHandle>();
+        session.IsInTransaction.Returns(true);
+        var tx = new MongoDbTransactionContext(session);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => repo.InsertAsync(null!, tx).AsTask());
+        await Assert.ThrowsAsync<ArgumentNullException>(() => repo.MarkAsDispatchedAsync(null!).AsTask());
+        await Assert.ThrowsAsync<ArgumentNullException>(() => repo.MarkAsFailedAsync(null!, "e").AsTask());
+        var renewZero = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => repo.RenewLeaseAsync(Array.Empty<OutboxMessage>(), TimeSpan.Zero).AsTask());
+        renewZero.Message.Should().Contain("greater than TimeSpan.Zero");
+        await Assert.ThrowsAsync<ArgumentNullException>(() => repo.ReleaseInFlightAsync(null!).AsTask());
+        await repo.ReleaseInFlightAsync(Array.Empty<OutboxMessage>());
+
+        (await repo.FetchPendingAsync(0)).Should().BeEmpty();
+        (await repo.FetchPendingAsync(-1)).Should().BeEmpty();
+        (await repo.PurgeDispatchedMessagesAsync(clock.GetUtcNow(), 0)).Should().Be(0);
+        (await repo.PurgeDispatchedMessagesAsync(clock.GetUtcNow(), -1)).Should().Be(0);
+        await _collection.DidNotReceive().FindOneAndUpdateAsync(Arg.Any<FilterDefinition<BsonDocument>>(), Arg.Any<UpdateDefinition<BsonDocument>>(), Arg.Any<FindOneAndUpdateOptions<BsonDocument>>(), Arg.Any<CancellationToken>());
+        await _collection.DidNotReceive().FindAsync(Arg.Any<FilterDefinition<BsonDocument>>(), Arg.Any<FindOptions<BsonDocument, BsonDocument>>(), Arg.Any<CancellationToken>());
+
+        // InsertAsync: all fields + DuplicateKey ignored + other WriteError rethrown
+        var fullMsg = new OutboxMessage(
+            Guid.NewGuid(), "order.full", new byte[] { 1, 2 }, "corr", "caus", new byte[] { 3, 4 },
+            clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(1), clock.GetUtcNow().AddMinutes(2),
+            OutboxMessageStatus.Pending, 1, "prev-err")
+        {
+            TenantId = "t1",
+            CompanyId = "c1",
+            FencingToken = 7L
+        };
+
+        await repo.InsertAsync(fullMsg, tx);
+        await _collection.Received(1).InsertOneAsync(session, Arg.Is<BsonDocument>(d =>
+            d["message_type"].AsString == "order.full" &&
+            d["payload"].AsBsonBinaryData.Bytes.Length == 2 &&
+            d["correlation_id"].AsString == "corr" &&
+            d["causation_id"].AsString == "caus" &&
+            d["headers"].AsBsonBinaryData.Bytes.Length == 2 &&
+            d.Contains("created_at") && d.Contains("updated_at") &&
+            d["fencing_token"].AsInt64 == 7L &&
+            d.Contains("deliver_at") && d.Contains("processed_at") &&
+            d["error"].AsString == "prev-err" &&
+            d["tenant_id"].AsString == "t1" &&
+            d["company_id"].AsString == "c1"), null, Arg.Any<CancellationToken>());
+
+        var minMsg = new OutboxMessage(Guid.NewGuid(), "min", Array.Empty<byte>(), null, null, Array.Empty<byte>(), clock.GetUtcNow(), null, null, 0, 0, null);
+        await repo.InsertAsync(minMsg, tx);
+        await _collection.Received(1).InsertOneAsync(session, Arg.Is<BsonDocument>(d =>
+            d["_id"].AsString == minMsg.Id.ToString() &&
+            d["correlation_id"].IsBsonNull &&
+            d["causation_id"].IsBsonNull &&
+            !d.Contains("tenant_id") && !d.Contains("company_id")), null, Arg.Any<CancellationToken>());
+
+        var dupEx = CreateMongoWriteException(ServerErrorCategory.DuplicateKey);
+        _collection.InsertOneAsync(session, Arg.Any<BsonDocument>(), null, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(dupEx));
+        await repo.InsertAsync(minMsg, tx); // must not throw
+
+        var fatalWriteEx = CreateMongoWriteException(ServerErrorCategory.Uncategorized);
+        _collection.InsertOneAsync(session, Arg.Any<BsonDocument>(), null, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException(fatalWriteEx));
+        await Assert.ThrowsAsync<MongoWriteException>(() => repo.InsertAsync(minMsg, tx).AsTask());
+
+        await repo.InsertBatchAsync(new[] { minMsg }, tx);
+        await _collection.Received(1).InsertManyAsync(
+            session,
+            Arg.Any<IEnumerable<BsonDocument>>(),
+            Arg.Is<InsertManyOptions>(o => !o.IsOrdered),
+            Arg.Any<CancellationToken>());
+
+        // FetchPendingAsync verifies filter, sort, update + BsonNull strings + all decoded fields
+        var fetchedDoc = new BsonDocument
+        {
+            ["_id"] = fullMsg.Id.ToString(),
+            ["message_type"] = "order.full",
+            ["payload"] = new byte[] { 1 },
+            ["correlation_id"] = "BsonNull",
+            ["causation_id"] = "BsonNull",
+            ["headers"] = new byte[] { 2 },
+            ["created_at"] = clock.GetUtcNow().UtcDateTime,
+            ["state"] = 1,
+            ["retry_count"] = 2,
+            ["fencing_token"] = 9L,
+            ["company_id"] = "comp-9"
+        };
+        _collection.FindOneAndUpdateAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render().ToString().Contains("2026-12-12T11:30:00Z") &&
+                f.Render().ToString().Contains("deliver_at")),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["owner_id"].AsString == "mongo-w1" &&
+                u.Render()["$inc"]["fencing_token"].AsInt64 == 1L),
+            Arg.Is<FindOneAndUpdateOptions<BsonDocument>>(o =>
+                o.Sort != null &&
+                o.Sort.Render()["created_at"].AsInt32 == 1 &&
+                o.Sort.Render()["_id"].AsInt32 == 1),
+            Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(fetchedDoc), Task.FromResult<BsonDocument>(null!));
+
+        var fetched = await repo.FetchPendingAsync(5);
+        fetched.Should().ContainSingle();
+        fetched[0].CorrelationId.Should().BeNull();
+        fetched[0].CausationId.Should().BeNull();
+        fetched[0].FencingToken.Should().Be(9L);
+        fetched[0].CompanyId.Should().Be("comp-9");
+
+        // MarkAsDispatchedAsync (DeleteOnDispatch=false) sets owner_id: BsonNull & covers mixed fencing (0 and >0) + wildcard-only + uniform-fence
+        var mixedZero = fullMsg with { Id = Guid.NewGuid(), FencingToken = 0 };
+        var mixedPos = fullMsg with { Id = Guid.NewGuid(), FencingToken = 5 };
+        await repo.MarkAsDispatchedAsync(new[] { mixedZero, mixedPos });
+        await _collection.Received(1).UpdateManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render()["$and"].AsBsonArray.Any(e =>
+                    e.AsBsonDocument.Contains("$or") &&
+                    e["$or"].AsBsonArray.Count == 2 &&
+                    !e["$or"][0].AsBsonDocument.Contains("fencing_token") &&
+                    e["$or"][0]["_id"].AsString == mixedZero.Id.ToString() &&
+                    e["$or"][1].AsBsonDocument["fencing_token"].AsInt64 == 5L) &&
+                f.Render().ToString().Contains("\"owner_id\" : \"mongo-w1\"") &&
+                f.Render().ToString().Contains("\"owner_id\" : null") &&
+                f.Render().ToString().Contains("\"owner_id\" : { \"$exists\" : false }")),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["state"].AsInt32 == 2 &&
+                u.Render()["$set"]["owner_id"].IsBsonNull),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>());
+
+        // MarkAsFailedAsync: descending mixed retry counts [5, 2] -> MaxObserved=5 -> 2^6 * 10 = 640s (distinct from 4!)
+        var expectedDeliver640 = clock.GetUtcNow().UtcDateTime.AddSeconds(Math.Pow(2, 6) * 10.0);
+        await repo.MarkAsFailedAsync(new[] { fullMsg with { RetryCount = 5 }, fullMsg with { RetryCount = 2 } }, "err-fail", isDeadLetter: false);
+        await _collection.Received(1).UpdateManyAsync(
+            Arg.Any<FilterDefinition<BsonDocument>>(),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["state"].AsInt32 == 3 &&
+                u.Render()["$set"]["owner_id"].IsBsonNull &&
+                u.Render()["$set"]["deliver_at"].ToUniversalTime() == expectedDeliver640),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>());
+
+        await repo.MarkAsFailedAsync(new[] { fullMsg with { FencingToken = 0 } }, "fatal-err", isDeadLetter: true);
+        await _collection.Received(1).UpdateManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render().ToString().Contains("\"_id\" : { \"$in\"") &&
+                !f.Render().ToString().Contains("fencing_token")),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["state"].AsInt32 == 4 &&
+                !u.Render()["$set"].AsBsonDocument.Contains("deliver_at")),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>());
+
+        // ReclaimStaleMessagesAsync verifies Math.Max(1, MaxRetryCount=0) => retry_count >= 0 + exact updated_at/state/error keys
+        var reclaimRes = Substitute.For<UpdateResult>();
+        reclaimRes.ModifiedCount.Returns(2);
+        var expectedCutoff = clock.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(5);
+        _collection.UpdateManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render().Contains("retry_count") &&
+                f.Render()["retry_count"]["$gte"].AsInt32 == 0 &&
+                f.Render()["state"].AsInt32 == 1 &&
+                f.Render()["updated_at"]["$lte"].ToUniversalTime() == expectedCutoff),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["state"].AsInt32 == 4 &&
+                u.Render()["$set"].AsBsonDocument.Contains("updated_at") &&
+                u.Render()["$set"]["owner_id"].IsBsonNull &&
+                u.Render()["$set"]["error"].AsString.Contains("Dead-lettered:") &&
+                u.Render()["$inc"]["retry_count"].AsInt32 == 1),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(reclaimRes));
+        _collection.UpdateManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                !f.Render().Contains("retry_count") &&
+                f.Render().Contains("state") &&
+                f.Render()["state"].AsInt32 == 1),
+            Arg.Is<UpdateDefinition<BsonDocument>>(u =>
+                u.Render()["$set"]["state"].AsInt32 == 0 &&
+                u.Render()["$set"].AsBsonDocument.Contains("updated_at") &&
+                u.Render()["$set"]["owner_id"].IsBsonNull &&
+                u.Render()["$inc"]["retry_count"].AsInt32 == 1),
+            Arg.Any<UpdateOptions>(),
+            Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(reclaimRes));
+        (await repo.ReclaimStaleMessagesAsync(TimeSpan.FromMinutes(5))).Should().Be(4);
+
+        // PurgeDispatchedMessagesAsync with FakeCursor (consistently returns null for Current on batch 1, docs on batch 2) + Projection._id check + null cursor fallback
+        var delId = Guid.NewGuid().ToString();
+        var cursor = new FakeAsyncCursor(new BsonDocument("no_id", 1), new BsonDocument("_id", delId));
+        var delResult = Substitute.For<DeleteResult>();
+        delResult.DeletedCount.Returns(1);
+
+        _collection.FindAsync(
+            Arg.Any<FilterDefinition<BsonDocument>>(),
+            Arg.Is<FindOptions<BsonDocument, BsonDocument>>(o =>
+                o.Limit == 50 &&
+                o.Projection != null &&
+                o.Projection.Render().Contains("_id")),
+            Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IAsyncCursor<BsonDocument>>(cursor), Task.FromResult<IAsyncCursor<BsonDocument>>(null!));
+        _collection.DeleteManyAsync(Arg.Any<FilterDefinition<BsonDocument>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(delResult));
+
+        (await repo.PurgeDispatchedMessagesAsync(clock.GetUtcNow(), 50)).Should().Be(1);
+        await _collection.Received(1).DeleteManyAsync(
+            Arg.Is<FilterDefinition<BsonDocument>>(f =>
+                f.Render()["state"].AsInt32 == 2 &&
+                f.Render().Contains("_id") &&
+                f.Render()["_id"]["$in"].AsBsonArray.Contains(delId)),
+            Arg.Any<CancellationToken>());
+
+        // Null cursor fallback calls DeleteManyAsync directly
+        (await repo.PurgeDispatchedMessagesAsync(clock.GetUtcNow(), 50)).Should().Be(1);
+    }
+
+    private sealed class FakeAsyncCursor(params BsonDocument[] docs) : IAsyncCursor<BsonDocument>
+    {
+        private int _step;
+        public IEnumerable<BsonDocument> Current => _step == 1 ? null! : (_step == 2 ? docs : Array.Empty<BsonDocument>());
+        public bool MoveNext(CancellationToken cancellationToken = default) => ++_step <= 2;
+        public Task<bool> MoveNextAsync(CancellationToken cancellationToken = default) => Task.FromResult(MoveNext(cancellationToken));
+        public void Dispose() { }
+    }
+
+    private sealed class StubTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private static MongoWriteException CreateMongoWriteException(ServerErrorCategory category)
+    {
+        var writeError = (WriteError)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(WriteError));
+        foreach (var field in typeof(WriteError).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic))
+        {
+            if (field.FieldType == typeof(ServerErrorCategory))
+            {
+                field.SetValue(writeError, category);
+            }
+        }
+
+        return new MongoWriteException(
+            new ConnectionId(new ServerId(new ClusterId(), new System.Net.DnsEndPoint("localhost", 27017))),
+            writeError,
+            null,
+            null);
     }
 }

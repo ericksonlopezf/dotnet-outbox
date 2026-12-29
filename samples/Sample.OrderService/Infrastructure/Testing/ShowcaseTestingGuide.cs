@@ -10,17 +10,9 @@ using Sample.OrderService.Domain.Aggregates.OrderAggregate;
 
 namespace Sample.OrderService.Infrastructure.Testing;
 
-/// <summary>
-/// Showcase Testing Guide
-/// Demonstrates the full Unit Testing API of the Outbox library.
-/// Uses <see cref="InMemoryOutboxStore"/> to avoid database dependencies in unit tests.
-/// </summary>
 public static class ShowcaseTestingGuide
 {
-    /// <summary>
-    /// Demonstrates the complete flow: Setup, Execution, and Assertion.
-    /// </summary>
-    public static string DemoBasicTestingFlow()
+    public static async Task<string> DemoBasicTestingFlowAsync(CancellationToken cancellationToken = default)
     {
         // 1. SETUP: We instantiate the in-memory store.
         // This object replaces the real IOutbox in your unit tests.
@@ -28,7 +20,7 @@ public static class ShowcaseTestingGuide
 
         // 2. ACT: We execute the business logic that publishes messages.
         // In a real test, you pass inMemoryStore to your CommandHandler or Domain Service.
-        SimulateBusinessOperation(inMemoryStore);
+        await SimulateBusinessOperationAsync(inMemoryStore, cancellationToken);
 
         // 3. ASSERTIONS: We use the fluent assertion API.
 
@@ -83,10 +75,7 @@ public static class ShowcaseTestingGuide
         return "Test Passed: All Testing API assertions ran successfully.";
     }
 
-    /// <summary>
-    /// Simulates a business method that publishes an event.
-    /// </summary>
-    private static void SimulateBusinessOperation(InMemoryOutboxStore store)
+    private static async Task SimulateBusinessOperationAsync(InMemoryOutboxStore store, CancellationToken cancellationToken)
     {
         // InMemoryOutboxStore captures the message WITHOUT a real transaction.
         // The implementation ignores the IOutboxTransactionContext — you can pass
@@ -102,8 +91,7 @@ public static class ShowcaseTestingGuide
             Total: 150m,
             OccurredOn: DateTimeOffset.UtcNow);
 
-        // We store synchronously for the example.
-        store.StoreAsync(@event, fakeTransaction).AsTask().Wait();
+        await store.StoreAsync(@event, fakeTransaction, cancellationToken);
     }
 }
 

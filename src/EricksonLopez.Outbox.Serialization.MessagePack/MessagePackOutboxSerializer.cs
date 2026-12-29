@@ -1,7 +1,6 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Buffers;
-using System.Linq;
 using EricksonLopez.Outbox.Serialization;
 using MessagePack;
 
@@ -12,15 +11,21 @@ namespace EricksonLopez.Outbox.Serialization.MessagePack;
 /// </summary>
 public sealed class MessagePackOutboxSerializer : IOutboxSerializer
 {
+    private static readonly MessagePackSerializerOptions DefaultOptions =
+        MessagePackSerializerOptions.Standard.WithSecurity(MessagePackSecurity.UntrustedData);
+
     private readonly MessagePackSerializerOptions _options;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MessagePackOutboxSerializer"/> class.
     /// </summary>
-    /// <param name="options">Optional MessagePack serializer options (defaults to <see cref="MessagePackSerializerOptions.Standard"/>).</param>
+    /// <param name="options">
+    /// Optional MessagePack serializer options (defaults to <see cref="MessagePackSerializerOptions.Standard"/>
+    /// hardened with <see cref="MessagePackSecurity.UntrustedData"/>).
+    /// </param>
     public MessagePackOutboxSerializer(MessagePackSerializerOptions? options = null)
     {
-        _options = options ?? MessagePackSerializerOptions.Standard;
+        _options = options ?? DefaultOptions;
     }
 
     /// <inheritdoc/>
@@ -48,8 +53,15 @@ public sealed class MessagePackOutboxSerializer : IOutboxSerializer
             throw new ArgumentException("Data to deserialize cannot be empty.", nameof(data));
         }
 
-        return MessagePackSerializer.Deserialize<TMessage>(data.ToArray(), _options);
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            return MessagePackSerializer.Deserialize<TMessage>(new ReadOnlyMemory<byte>(rented, 0, data.Length), _options);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 }
-
-

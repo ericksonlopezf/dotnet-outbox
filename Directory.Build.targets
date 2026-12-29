@@ -1,0 +1,8 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project>
+  <PropertyGroup Condition="'$(IsAotCompatible)' == 'false'">
+    <IsTrimmable>false</IsTrimmable>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+  </PropertyGroup>
+</Project>

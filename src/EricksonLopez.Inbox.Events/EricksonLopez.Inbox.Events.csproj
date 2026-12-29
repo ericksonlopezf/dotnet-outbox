@@ -1,0 +1,34 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Inbox.Events</AssemblyName>
+    <RootNamespace>EricksonLopez.Inbox.Events</RootNamespace>
+    <PackageId>EricksonLopez.Inbox.Events</PackageId>
+    <Description>Idempotent two-phase event consumer bridge for EricksonLopez.Events backed by EricksonLopez.Inbox.</Description>
+    <PackageTags>$(CommonPackageTags);inbox;idempotency;deduplication;domain-events;integration-events;event-driven;native-aot</PackageTags>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
+    <ProjectReference Include="..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj"
+                      Condition="'$(UseLocalSiblingProjects)' == 'true' And Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj')" />
+    <PackageReference Include="EricksonLopez.Events.Contracts"
+                      Condition="'$(UseLocalSiblingProjects)' != 'true' Or !Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EricksonLopez.Inbox.Events.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -3,7 +3,7 @@
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when message headers exceed the configured maximum headers size limit.
+/// Represents the exception thrown when message headers exceed the configured maximum headers size limit.
 /// </summary>
 public sealed class OutboxHeadersTooLargeException : OutboxException
 {

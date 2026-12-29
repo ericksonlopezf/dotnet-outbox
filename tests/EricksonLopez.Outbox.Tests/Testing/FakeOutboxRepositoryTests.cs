@@ -29,7 +29,7 @@ public class FakeOutboxRepositoryTests
         await _repo.InsertAsync(msg, _tx);
         var pending = await _repo.FetchPendingAsync(10);
         pending.Should().HaveCount(1);
-        pending[0].Should().Be(msg);
+        pending[0].Should().Be(msg with { Status = OutboxMessageStatus.InFlight, FencingToken = 1 });
 
         await _repo.InsertBatchAsync(new ReadOnlyMemory<OutboxMessage>(new[] { CreateMessage() }), _tx);
         var count = await _repo.GetPendingCountAsync();

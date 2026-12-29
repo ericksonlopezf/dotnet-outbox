@@ -3,7 +3,6 @@ using System;
 using System.Buffers;
 using AwesomeAssertions;
 using EricksonLopez.Outbox.Serialization;
-using EricksonLopez.Result;
 using Xunit;
 
 namespace EricksonLopez.Outbox.Tests.Serialization;
@@ -279,61 +278,78 @@ public class ArrayPoolBufferWriterTests
     }
 
     [Fact]
-    public void CalculateNewSize_WhenResultIsExactlyIntMaxValue_ReturnsIntMaxValue()
+    public void CalculateNewSize_WhenResultIsExactlyArrayMaxLength_ReturnsArrayMaxLength()
     {
-        // 1.0B + (int.MaxValue - 1.0B) = int.MaxValue (2,147,483,647)
-        int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(1_000_000_000, int.MaxValue - 1_000_000_000);
-        result.Should().Be(int.MaxValue);
+        int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(1_000_000_000, Array.MaxLength - 1_000_000_000);
+        result.Should().Be(Array.MaxLength);
     }
 
     [Fact]
-    public void CalculateNewSize_AtMaxDoublingCapacity_DoublesSuccessfully()
+    public void CalculateNewSize_AtMaxDoublingCapacity_DoublesWithinArrayMaxLength()
     {
-        // MaxDoublingCapacity = 1_073_741_823. Doubling gives 2_147_483_646 (int.MaxValue - 1)
         int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(ArrayPoolBufferWriter<byte>.MaxDoublingCapacity, 10);
-        result.Should().Be(2_147_483_646);
+        result.Should().Be(ArrayPoolBufferWriter<byte>.MaxDoublingCapacity * 2);
+        result.Should().BeLessThanOrEqualTo(Array.MaxLength);
     }
 
     [Fact]
     public void CalculateNewSize_JustAboveMaxDoublingCapacity_FallsBackToHint()
     {
-        // MaxDoublingCapacity + 1 = 1_073_741_824. Doubling would overflow to 2_147_483_648, so falls back to hint
-        int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(ArrayPoolBufferWriter<byte>.MaxDoublingCapacity + 1, 10);
-        result.Should().Be(1_073_741_824 + 10);
+        int current = ArrayPoolBufferWriter<byte>.MaxDoublingCapacity + 1;
+        int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(current, 10);
+        result.Should().Be(current + 10);
     }
 
     [Fact]
     public void CalculateNewSize_WhenDoublingOverflows_ReturnsCurrentPlusHint()
     {
-        // 1.5B doubled is 3B (overflows uint > int.MaxValue), but 1.5B + 100 fits in int.MaxValue
         int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(1_500_000_000, 100);
         result.Should().Be(1_500_000_100);
     }
 
     [Fact]
-    public void CalculateNewSize_WhenDoublingOverflowsAndFallbackIsExactlyIntMaxValue_ReturnsIntMaxValue()
+    public void CalculateNewSize_WhenDoublingOverflowsAndFallbackIsExactlyArrayMaxLength_ReturnsArrayMaxLength()
     {
-        // 1.5B doubled is 3B (overflows), but 1.5B + (int.MaxValue - 1.5B) = int.MaxValue
-        int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(1_500_000_000, int.MaxValue - 1_500_000_000);
-        result.Should().Be(int.MaxValue);
+        int result = ArrayPoolBufferWriter<byte>.CalculateNewSize(1_500_000_000, Array.MaxLength - 1_500_000_000);
+        result.Should().Be(Array.MaxLength);
     }
 
     [Fact]
-    public void CalculateNewSize_WhenBothOverflow_ThrowsInvalidOperationException()
+    public void CalculateNewSize_WhenExceedsArrayMaxLength_ThrowsInvalidOperationException()
     {
-        Action act = () => ArrayPoolBufferWriter<byte>.CalculateNewSize(2_000_000_000, 1_000_000_000);
-        act.Should().Throw<InvalidOperationException>().WithMessage("Requested buffer size is too large.");
+        Action act1 = () => ArrayPoolBufferWriter<byte>.CalculateNewSize(2_000_000_000, 1_000_000_000);
+        act1.Should().Throw<InvalidOperationException>().WithMessage("Requested buffer size is too large.");
+
+        Action act2 = () => ArrayPoolBufferWriter<byte>.CalculateNewSize(1_000_000_000, int.MaxValue - 1_000_000_000);
+        act2.Should().Throw<InvalidOperationException>().WithMessage("Requested buffer size is too large.");
     }
 
     [Fact]
-    public void Dispose_SetsBufferToNull_AndIsIdempotent()
+    public void Dispose_ThrowsObjectDisposedExceptionOnSubsequentUse_AndIsIdempotent()
     {
         var writer = new ArrayPoolBufferWriter<byte>(100);
         writer.Dispose();
 
-        // Buffer must be cleared (null) after Dispose
         Action getCapacity = () => _ = writer.Capacity;
-        getCapacity.Should().Throw<NullReferenceException>();
+        getCapacity.Should().Throw<ObjectDisposedException>();
+
+        Action getWrittenCount = () => _ = writer.WrittenCount;
+        getWrittenCount.Should().Throw<ObjectDisposedException>();
+
+        Action getWrittenMemory = () => _ = writer.WrittenMemory;
+        getWrittenMemory.Should().Throw<ObjectDisposedException>();
+
+        Action clear = () => writer.Clear();
+        clear.Should().Throw<ObjectDisposedException>();
+
+        Action advance = () => writer.Advance(1);
+        advance.Should().Throw<ObjectDisposedException>();
+
+        Action getMemory = () => _ = writer.GetMemory(4);
+        getMemory.Should().Throw<ObjectDisposedException>();
+
+        Action getSpan = () => _ = writer.GetSpan(4);
+        getSpan.Should().Throw<ObjectDisposedException>();
 
         // Multiple calls to Dispose must not throw
         Action act = () => writer.Dispose();

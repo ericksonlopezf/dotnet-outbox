@@ -1,6 +1,7 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace EricksonLopez.Outbox.Dispatcher;
 
@@ -17,6 +18,11 @@ internal sealed class DefaultBrokerSelector : IBrokerSelector
         _defaultPublisher = defaultPublisher;
         _routes = routes ?? new Dictionary<string, IBrokerPublisher>();
     }
+
+    public bool HasRoutes => _routes.Count > 0;
+
+    public bool TryGetRoutedPublisher(OutboxMessage message, out IBrokerPublisher? publisher) =>
+        _routes.TryGetValue(message.MessageType, out publisher);
 
     public IBrokerPublisher GetPublisher(OutboxMessage message)
     {

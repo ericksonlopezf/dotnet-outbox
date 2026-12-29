@@ -1,0 +1,33 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Inbox.Oracle</AssemblyName>
+    <RootNamespace>EricksonLopez.Inbox.Oracle</RootNamespace>
+    <PackageId>EricksonLopez.Inbox.Oracle</PackageId>
+    <Description>Oracle Database two-phase lease-fenced consumer Inbox store for EricksonLopez.Inbox.</Description>
+    <PackageTags>$(CommonPackageTags);inbox;idempotency;deduplication;oracle;odp-net</PackageTags>
+    <IsPackable>true</IsPackable>
+    <!-- EX-AOT-PARTIAL: Oracle.ManagedDataAccess.Core relies on reflection and non-AOT ADO.NET driver internals -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <EnablePackageValidation>false</EnablePackageValidation>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+</Project>

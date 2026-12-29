@@ -47,6 +47,5 @@ public class SqliteOutboxSetupTests
 
         provider.GetRequiredService<IOutboxRepository>().Should().BeOfType<SqliteOutboxRepository>();
         provider.GetRequiredService<IDeadLetterRepository>().Should().BeOfType<SqliteDeadLetterRepository>();
-        provider.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<SqliteIdempotencyRepository>();
     }
 }

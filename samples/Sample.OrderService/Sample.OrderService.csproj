@@ -1,20 +1,26 @@
 <!-- Copyright © Erickson Lopez. MIT License. -->
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
+    <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <PublishAot>true</PublishAot>
-    <Nullable>enable</Nullable>
     <RootNamespace>Sample.OrderService</RootNamespace>
     <AssemblyName>Sample.OrderService</AssemblyName>
-    <NoWarn>$(NoWarn);CS1591;IL2026;IL3050;CA1707</NoWarn>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <PublishAot>false</PublishAot>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CA1707;IDE1006;CA1848;CA2007;CA1861;CA1859;CA1852;CA1031;CA1303;CA1812</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="MediatR" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Dapper" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
@@ -31,30 +37,49 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Outbox Core, Abstractions, Hosting, Telemetry, Testing -->
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Abstractions\EricksonLopez.Outbox.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Aspire\EricksonLopez.Outbox.Aspire.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.OpenTelemetry\EricksonLopez.Outbox.OpenTelemetry.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Testing\EricksonLopez.Outbox.Testing.csproj" />
+
+    <!-- Dual-Family Inbox Core, Abstractions, Adapters & Storage -->
     <ProjectReference Include="..\..\src\EricksonLopez.Inbox\EricksonLopez.Inbox.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Inbox\EricksonLopez.Outbox.Inbox.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Inbox.AspNetCore\EricksonLopez.Outbox.Inbox.AspNetCore.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Inbox.Events\EricksonLopez.Outbox.Inbox.Events.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Events\EricksonLopez.Outbox.Events.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.MediatR\EricksonLopez.Outbox.MediatR.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Mediator\EricksonLopez.Outbox.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.AspNetCore\EricksonLopez.Inbox.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.EntityFrameworkCore\EricksonLopez.Inbox.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.Events\EricksonLopez.Inbox.Events.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.MariaDb\EricksonLopez.Inbox.MariaDb.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.MySql\EricksonLopez.Inbox.MySql.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.Oracle\EricksonLopez.Inbox.Oracle.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.PostgreSql\EricksonLopez.Inbox.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.Sqlite\EricksonLopez.Inbox.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Inbox.SqlServer\EricksonLopez.Inbox.SqlServer.csproj" />
+
+    <!-- Outbox Framework Bridges & Serializers -->
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brighter\EricksonLopez.Outbox.Brighter.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Dapr\EricksonLopez.Outbox.Dapr.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.EntityFrameworkCore\EricksonLopez.Outbox.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Events\EricksonLopez.Outbox.Events.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.MassTransit\EricksonLopez.Outbox.MassTransit.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Mediator\EricksonLopez.Outbox.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.MediatR\EricksonLopez.Outbox.MediatR.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.NServiceBus\EricksonLopez.Outbox.NServiceBus.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Rebus\EricksonLopez.Outbox.Rebus.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Serialization.MessagePack\EricksonLopez.Outbox.Serialization.MessagePack.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Serialization.Protobuf\EricksonLopez.Outbox.Serialization.Protobuf.csproj" />
+
+    <!-- Outbox Storage Providers -->
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.MariaDb\EricksonLopez.Outbox.Storage.MariaDb.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.MongoDb\EricksonLopez.Outbox.Storage.MongoDb.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.MySql\EricksonLopez.Outbox.Storage.MySql.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.Oracle\EricksonLopez.Outbox.Storage.Oracle.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.PostgreSql\EricksonLopez.Outbox.Storage.PostgreSql.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.SqlServer\EricksonLopez.Outbox.Storage.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.Sqlite\EricksonLopez.Outbox.Storage.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Storage.SqlServer\EricksonLopez.Outbox.Storage.SqlServer.csproj" />
+
+    <!-- Outbox Broker Publishers -->
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.AwsSqs\EricksonLopez.Outbox.Brokers.AwsSqs.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.AzureEventHubs\EricksonLopez.Outbox.Brokers.AzureEventHubs.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.AzureServiceBus\EricksonLopez.Outbox.Brokers.AzureServiceBus.csproj" />
@@ -63,8 +88,15 @@
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.Nats\EricksonLopez.Outbox.Brokers.Nats.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.RabbitMQ\EricksonLopez.Outbox.Brokers.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Brokers.RedisStreams\EricksonLopez.Outbox.Brokers.RedisStreams.csproj" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.SourceGenerators\EricksonLopez.Outbox.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.EntityFrameworkCore\EricksonLopez.Outbox.EntityFrameworkCore.csproj" />
+
+    <!-- Roslyn Analyzers & Incremental Source Generators -->
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Analyzers\EricksonLopez.Outbox.Analyzers.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="PublishAot;PublishTrimmed;TrimMode;EnableTrimAnalyzer;EnableAotAnalyzer;EnableSingleFileAnalyzer;RuntimeIdentifier;SelfContained" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.SourceGenerators\EricksonLopez.Outbox.SourceGenerators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="PublishAot;PublishTrimmed;TrimMode;EnableTrimAnalyzer;EnableAotAnalyzer;EnableSingleFileAnalyzer;RuntimeIdentifier;SelfContained" />
   </ItemGroup>
 </Project>
-

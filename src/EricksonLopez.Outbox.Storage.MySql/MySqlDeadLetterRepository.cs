@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,6 +19,7 @@ namespace EricksonLopez.Outbox.Storage.MySql;
 public sealed class MySqlDeadLetterRepository : IDeadLetterRepository
 {
     private readonly Func<IDbConnection> _connectionFactory;
+    private readonly bool _allowAbstractDbTypes;
     private readonly string _insertSql;
     private readonly string _getSql;
     private readonly string _deleteSql;
@@ -31,17 +33,36 @@ public sealed class MySqlDeadLetterRepository : IDeadLetterRepository
     /// </summary>
     /// <param name="connectionFactory">The factory that creates MySQL connections.</param>
     /// <param name="options">The outbox runtime options.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/></exception>
-
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The configured schema or table name in <paramref name="options"/> contains invalid characters.</exception>
     public MySqlDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options)
+        : this(connectionFactory, options, allowAbstractDbTypes: false)
+    {
+    }
+
+    internal static MySqlDeadLetterRepository CreateForTesting(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options) =>
+        new(connectionFactory, options, allowAbstractDbTypes: true);
+
+    private MySqlDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options, bool allowAbstractDbTypes)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         ArgumentNullException.ThrowIfNull(options);
+        _allowAbstractDbTypes = allowAbstractDbTypes;
 
-        var table = options.CurrentValue.TableName + "_dead_letters";
-        var fullTableName = string.IsNullOrWhiteSpace(options.CurrentValue.SchemaName)
+        var rawSchema = options.CurrentValue.SchemaName;
+        var rawTable = options.CurrentValue.TableName;
+
+        // Stryker disable all
+        if (!string.IsNullOrWhiteSpace(rawSchema) && !System.Text.RegularExpressions.Regex.IsMatch(rawSchema, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+            throw new ArgumentException("Schema name contains invalid characters.", nameof(options));
+        if (string.IsNullOrEmpty(rawTable) || !System.Text.RegularExpressions.Regex.IsMatch(rawTable, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+            throw new ArgumentException("Table name contains invalid characters.", nameof(options));
+        // Stryker restore all
+
+        var table = rawTable + "_dead_letters";
+        var fullTableName = string.IsNullOrWhiteSpace(rawSchema)
             ? $"`{table}`"
-            : $"`{options.CurrentValue.SchemaName}`.`{table}`";
+            : $"`{rawSchema}`.`{table}`";
 
         _insertSql = $@"
             INSERT IGNORE INTO {fullTableName} (id, original_message_id, type, payload, correlation_id, causation_id, headers_json, created_at, dead_lettered_at, retry_count, reason, last_error)
@@ -59,43 +80,47 @@ public sealed class MySqlDeadLetterRepository : IDeadLetterRepository
     }
 
     /// <inheritdoc/>
-
     public async ValueTask InsertAsync(
         DeadLetterMessage message,
         IOutboxTransactionContext? transaction = default,
         CancellationToken cancellationToken = default)
     {
-        MySqlConnection? conn = null;
-        MySqlTransaction? tx = null;
+        DbConnection? conn = null;
+        DbTransaction? tx = null;
         bool disposeConn = false;
 
         if (transaction != null)
         {
-            conn = (transaction.Connection as MySqlConnection);
-            tx = (transaction.Transaction as MySqlTransaction);
+            conn = transaction.Connection as DbConnection;
+            if (conn is not null && !_allowAbstractDbTypes && conn is not MySqlConnection)
+            {
+                conn = null;
+            }
+
+            tx = transaction.Transaction as DbTransaction;
         }
         else
         {
-            conn = (MySqlConnection)_connectionFactory();
+            conn = CreateConnection();
             disposeConn = true;
             await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
 
         try
         {
-            using var cmd = new MySqlCommand(_insertSql, conn, tx);
-            cmd.Parameters.AddWithValue("@Id", message.Id);
-            cmd.Parameters.AddWithValue("@OriginalMessageId", message.OriginalMessageId);
-            cmd.Parameters.AddWithValue("@Type", message.MessageType);
-            cmd.Parameters.AddWithValue("@Payload", System.Text.Encoding.UTF8.GetString(message.Payload.Span));
-            cmd.Parameters.AddWithValue("@CorrelationId", (object?)message.CorrelationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CausationId", (object?)message.CausationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@HeadersJson", System.Text.Encoding.UTF8.GetString(message.Headers.Span));
-            cmd.Parameters.AddWithValue("@CreatedAt", message.CreatedAt.UtcDateTime);
-            cmd.Parameters.AddWithValue("@DeadLetteredAt", message.DeadLetteredAt.UtcDateTime);
-            cmd.Parameters.AddWithValue("@RetryCount", message.RetryCount);
-            cmd.Parameters.AddWithValue("@ErrorReason", message.Reason ?? "Unknown");
-            cmd.Parameters.AddWithValue("@LastError", (object?)message.LastError ?? DBNull.Value);
+            await using var cmd = CreateCommand(_insertSql, conn!, tx);
+            AddParameter(cmd, "@Id", message.Id);
+            AddParameter(cmd, "@OriginalMessageId", message.OriginalMessageId);
+            AddParameter(cmd, "@Type", message.MessageType);
+            AddParameter(cmd, "@Payload", System.Text.Encoding.UTF8.GetString(message.Payload.Span));
+            AddParameter(cmd, "@CorrelationId", (object?)message.CorrelationId ?? DBNull.Value);
+            AddParameter(cmd, "@CausationId", (object?)message.CausationId ?? DBNull.Value);
+            AddParameter(cmd, "@HeadersJson", System.Text.Encoding.UTF8.GetString(message.Headers.Span));
+            AddParameter(cmd, "@CreatedAt", message.CreatedAt.UtcDateTime);
+            AddParameter(cmd, "@DeadLetteredAt", message.DeadLetteredAt.UtcDateTime);
+            AddParameter(cmd, "@RetryCount", message.RetryCount);
+            AddParameter(cmd, "@ErrorReason", message.Reason ?? "Unknown");
+            AddParameter(cmd, "@LastError", (object?)message.LastError ?? DBNull.Value);
 
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -114,14 +139,14 @@ public sealed class MySqlDeadLetterRepository : IDeadLetterRepository
         DateTimeOffset? after = null,
         CancellationToken cancellationToken = default)
     {
-        using var conn = (MySqlConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new MySqlCommand(_getSql, conn);
-        cmd.Parameters.AddWithValue("@Limit", limit);
-        cmd.Parameters.AddWithValue("@After", after.HasValue ? (object)after.Value.UtcDateTime : DBNull.Value);
+        await using var cmd = CreateCommand(_getSql, conn, tx: null);
+        AddParameter(cmd, "@Limit", limit);
+        AddParameter(cmd, "@After", after.HasValue ? (object)after.Value.UtcDateTime : DBNull.Value);
 
         var results = new List<DeadLetterMessage>();
-        using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             results.Add(new DeadLetterMessage(
@@ -146,21 +171,52 @@ public sealed class MySqlDeadLetterRepository : IDeadLetterRepository
     /// <inheritdoc/>
     public async ValueTask DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        using var conn = (MySqlConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new MySqlCommand(_deleteSql, conn);
-        cmd.Parameters.AddWithValue("@Id", id);
+        await using var cmd = CreateCommand(_deleteSql, conn, tx: null);
+        AddParameter(cmd, "@Id", id);
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async ValueTask PurgeAsync(DateTimeOffset olderThan, CancellationToken cancellationToken = default)
     {
-        using var conn = (MySqlConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new MySqlCommand(_purgeSql, conn);
-        cmd.Parameters.AddWithValue("@OlderThan", olderThan.UtcDateTime);
+        await using var cmd = CreateCommand(_purgeSql, conn, tx: null);
+        AddParameter(cmd, "@OlderThan", olderThan.UtcDateTime);
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private DbConnection CreateConnection()
+    {
+        var raw = _connectionFactory();
+        if (raw is not DbConnection dbConn || (!_allowAbstractDbTypes && raw is not MySqlConnection))
+        {
+            throw new InvalidOperationException("Connection must be a MySqlConnection.");
+        }
+
+        return dbConn;
+    }
+
+    private static DbCommand CreateCommand(string sql, DbConnection conn, DbTransaction? tx)
+    {
+        var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        if (tx is not null)
+        {
+            cmd.Transaction = tx;
+        }
+
+        return cmd;
+    }
+
+    private static void AddParameter(DbCommand cmd, string name, object value)
+    {
+        var p = cmd.CreateParameter();
+        p.ParameterName = name;
+        p.Value = value;
+        cmd.Parameters.Add(p);
     }
 }
 

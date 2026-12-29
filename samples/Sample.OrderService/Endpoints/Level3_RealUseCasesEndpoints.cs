@@ -12,10 +12,6 @@ using Sample.OrderService.Application.Orders.Commands.CreateOrder;
 
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 3 — Real Use Cases
-/// Demonstrates real usage within Clean Architecture (MediatR Handlers).
-/// </summary>
 public static class Level3_RealUseCasesEndpoints
 {
     public static void MapLevel3RealUseCases(this IEndpointRouteBuilder app)

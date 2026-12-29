@@ -2,11 +2,12 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using EricksonLopez.Inbox.Persistence;
 
 namespace EricksonLopez.Inbox.Core;
 
 /// <summary>
-/// Provides the default implementation of <see cref="IIdempotencyChecker"/>.
+/// Provides the default two-phase implementation of <see cref="IIdempotencyChecker"/>.
 /// </summary>
 public sealed class IdempotencyChecker : IIdempotencyChecker
 {
@@ -14,11 +15,11 @@ public sealed class IdempotencyChecker : IIdempotencyChecker
     private readonly IInboxConsumerFilter _consumerFilter;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="IdempotencyChecker"/> class.
+    /// Creates an <see cref="IdempotencyChecker"/> delegating lookup queries to <paramref name="inboxStore"/> and fenced execution to <paramref name="consumerFilter"/>.
     /// </summary>
-    /// <param name="inboxStore">The inbox persistence store.</param>
-    /// <param name="consumerFilter">The consumer filter.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="inboxStore"/> or <paramref name="consumerFilter"/> is <see langword="null"/></exception>
+    /// <param name="inboxStore">Persistent store queried by <see cref="HasProcessedAsync"/>.</param>
+    /// <param name="consumerFilter">Lease-fenced filter coordinating <see cref="ExecuteIdempotentlyAsync"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="inboxStore"/> or <paramref name="consumerFilter"/> is <see langword="null"/>.</exception>
     public IdempotencyChecker(
         IInboxStore inboxStore,
         IInboxConsumerFilter consumerFilter)
@@ -44,12 +45,13 @@ public sealed class IdempotencyChecker : IIdempotencyChecker
         string messageId,
         string consumerName,
         Func<CancellationToken, ValueTask> handler,
+        IInboxTransactionContext? transaction = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(messageId);
         ArgumentNullException.ThrowIfNull(consumerName);
         ArgumentNullException.ThrowIfNull(handler);
 
-        return _consumerFilter.ExecuteIdempotentlyAsync(messageId, consumerName, handler, cancellationToken);
+        return _consumerFilter.ExecuteIdempotentlyAsync(messageId, consumerName, handler, transaction, cancellationToken);
     }
 }

@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using EricksonLopez.Outbox.Retry;
-using EricksonLopez.Result;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Xunit;
@@ -261,8 +260,11 @@ public sealed class RetryDispatcherInterceptorTests
     }
 
     [Fact]
-    public async Task PublishRawAsync_RetryPolicyExhausted_ReturnsFailFatal()
+    public async Task PublishRawAsync_RetryPolicyExhausted_PreservesTransientFailAndRetryForTier2DatabaseBackoff()
     {
+        // FW-015 / INV-010: Exhausting Tier-1 in-memory retries on a transient broker error MUST return
+        // FailAndRetry (ShouldRetry = true) so OutboxChannel delegates to Tier-2 durable database retries
+        // rather than prematurely dead-lettering the message on its first DB poll.
         var policy = new FixedDelayRetryPolicy(TimeSpan.Zero, 2);
         var sut = new RetryDispatcherInterceptor(_innerPublisher, policy, new CircuitBreakerState(10), _enabledLogger);
 
@@ -277,10 +279,9 @@ public sealed class RetryDispatcherInterceptorTests
         var result = await sut.PublishRawAsync(message, metadata, context);
 
         result.Success.Should().BeFalse();
-        result.ShouldRetry.Should().BeFalse();
-        result.Error.Should().BeOfType<InvalidOperationException>()
-            .Which.Message.Should().Be("Retry policy exhausted after 2 attempts.");
-        result.Error!.InnerException.Should().BeSameAs(innerEx);
+        result.ShouldRetry.Should().BeTrue();
+        result.IncrementRetryCount.Should().BeTrue();
+        result.Error.Should().BeSameAs(innerEx);
 
         await _innerPublisher.Received(2).PublishRawAsync(message, metadata, Arg.Any<DispatchContext>());
     }
@@ -322,26 +323,40 @@ public sealed class RetryDispatcherInterceptorTests
         var cbOpen = new CircuitBreakerState(1, TimeSpan.FromMinutes(1));
         cbOpen.RecordFailure();
         var sut1 = new RetryDispatcherInterceptor(_innerPublisher, new FixedDelayRetryPolicy(TimeSpan.Zero, 1), cbOpen, nullLogger);
-        await sut1.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        var res1 = await sut1.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        res1.Success.Should().BeFalse();
+        res1.ShouldRetry.Should().BeTrue();
+        res1.Error.Should().BeOfType<CircuitBreakerOpenException>();
+        cbOpen.State.Should().Be(CircuitState.Open);
 
         // 2. Fatal error with null logger
         var sut2 = new RetryDispatcherInterceptor(_innerPublisher, new FixedDelayRetryPolicy(TimeSpan.Zero, 1), new CircuitBreakerState(), nullLogger);
         _innerPublisher.PublishRawAsync(Arg.Any<OutboxMessage>(), Arg.Any<OutboxMessageMetadata>(), Arg.Any<DispatchContext>())
             .Returns(new ValueTask<DispatchResult>(DispatchResult.FailFatal(new InvalidOperationException("fatal"))));
-        await sut2.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        var res2 = await sut2.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        res2.Success.Should().BeFalse();
+        res2.ShouldRetry.Should().BeFalse();
+        res2.Error.Should().BeOfType<InvalidOperationException>();
 
         // 3. CB opened during retry with null logger
         var cbOpening = new CircuitBreakerState(1, TimeSpan.FromMinutes(1));
         var sut3 = new RetryDispatcherInterceptor(_innerPublisher, new FixedDelayRetryPolicy(TimeSpan.Zero, 2), cbOpening, nullLogger);
         _innerPublisher.PublishRawAsync(Arg.Any<OutboxMessage>(), Arg.Any<OutboxMessageMetadata>(), Arg.Any<DispatchContext>())
             .Returns(new ValueTask<DispatchResult>(DispatchResult.FailAndRetry(new InvalidOperationException("transient"))));
-        await sut3.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        var res3 = await sut3.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        res3.Success.Should().BeFalse();
+        res3.ShouldRetry.Should().BeTrue();
+        res3.Error.Should().BeOfType<CircuitBreakerOpenException>();
+        cbOpening.State.Should().Be(CircuitState.Open);
 
         // 4. Retry exhausted with null logger
         var sut4 = new RetryDispatcherInterceptor(_innerPublisher, new FixedDelayRetryPolicy(TimeSpan.Zero, 1), new CircuitBreakerState(10), nullLogger);
         _innerPublisher.PublishRawAsync(Arg.Any<OutboxMessage>(), Arg.Any<OutboxMessageMetadata>(), Arg.Any<DispatchContext>())
             .Returns(new ValueTask<DispatchResult>(DispatchResult.FailAndRetry(new InvalidOperationException("exhausted"))));
-        await sut4.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        var res4 = await sut4.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        res4.Success.Should().BeFalse();
+        res4.ShouldRetry.Should().BeTrue();
+        res4.Error.Should().BeOfType<InvalidOperationException>();
 
         // 5. Transient failure + retry delay + success with null logger (covers LogPublishFailed disabled)
         var sut5 = new RetryDispatcherInterceptor(_innerPublisher, new FixedDelayRetryPolicy(TimeSpan.Zero, 3), new CircuitBreakerState(10), nullLogger,
@@ -355,7 +370,10 @@ public sealed class RetryDispatcherInterceptorTests
                     ? new ValueTask<DispatchResult>(DispatchResult.FailAndRetry(new InvalidOperationException("fail 1")))
                     : new ValueTask<DispatchResult>(DispatchResult.Ok());
             });
-        await sut5.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        var res5 = await sut5.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(CancellationToken.None, 1));
+        res5.Success.Should().BeTrue();
+        res5.ShouldRetry.Should().BeFalse();
+        res5.Error.Should().BeNull();
 
         // 6. Transient failure + delay + cancel with null logger
         using var cts = new CancellationTokenSource();
@@ -363,7 +381,12 @@ public sealed class RetryDispatcherInterceptorTests
             (d, ct) => { cts.Cancel(); throw new OperationCanceledException(ct); });
         _innerPublisher.PublishRawAsync(Arg.Any<OutboxMessage>(), Arg.Any<OutboxMessageMetadata>(), Arg.Any<DispatchContext>())
             .Returns(new ValueTask<DispatchResult>(DispatchResult.FailAndRetry(new InvalidOperationException("fail"))));
-        await sut6.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(cts.Token, 1));
+        var res6 = await sut6.PublishRawAsync(CreateTestMessage(), CreateTestMetadata(), new DispatchContext(cts.Token, 1));
+        res6.Success.Should().BeFalse();
+        res6.ShouldRetry.Should().BeTrue();
+        res6.Error.Should().BeOfType<OperationCanceledException>();
+
+        await _innerPublisher.Received(6).PublishRawAsync(Arg.Any<OutboxMessage>(), Arg.Any<OutboxMessageMetadata>(), Arg.Any<DispatchContext>());
     }
 }
 

@@ -122,7 +122,7 @@ namespace EricksonLopez.Outbox.Generated;
 
 internal static class GeneratedTypeMappingExtensions
 {
-    public static OutboxOptions UseGeneratedTypes(this OutboxOptions options) { ... }
+    public static OutboxOptions UseGeneratedTypes(this OutboxOptions options) => options;
 }
 ```
 
@@ -144,43 +144,62 @@ builder.Services.AddOutbox(options =>
 
 ### Roslyn Analyzer Protection
 
-The `EricksonLopez.Outbox.Analyzers` package enforces correct usage at compile time:
+The `EricksonLopez.Outbox.Analyzers` package enforces correct usage at compile time (`OUTBOX001`–`OUTBOX013`):
 
 | Diagnostic | Description |
 |---|---|
-| **OUTBOX001** | A type implements `IIntegrationEvent` but is missing `[OutboxMessage]`. |
-| **OUTBOX002** | A `StoreAsync()` call is made with a type not registered with `[OutboxMessage]` and not in the type resolver. |
+| **OUTBOX001** | `[OutboxMessage]` type is missing a compatible `Guid Id` property. |
+| **OUTBOX002** | `StoreAsync` / `Publish` called with a type missing `[OutboxMessage]`. |
+| **OUTBOX005** | `AddOutbox(...)` configuration does not register a serializer via `UseSerializer(...)`. |
+| **OUTBOX007** | Passing a null transaction context to `StoreAsync(...)`. |
+| **OUTBOX010** | Calling `.StoreAsync(...)` on `OutboxMessageBuilder<T>` without calling `.WithTransaction(...)` first. |
+| **OUTBOX012** | Returning `default(DispatchResult)` instead of `DispatchResult.Ok()` / `DispatchResult.Fail(...)`. |
+| **OUTBOX013** | `JsonSerializerContext` is missing `[JsonSerializable(typeof(T))]` for an `[OutboxMessage]` type. |
+
+Lookups & validation at startup are provided by the source-generated `OutboxRegistrationExtensions` class (`GetRegisteredTypes()`, `GetRegisteredAliases()`, `ValidateJsonSerializerContext()`), plus automatic EF Core domain event capture via `PublishDomainEventsInterceptor` (demonstrated in `Levels/Level04_DomainEventsAndTooling.cs`).
 
 ---
 
-## `InboxConsumerAttribute` — Source-Generated Inbox
+## `InboxConsumerAttribute` — Source-Generated Inbox Metadata
 
-Mark a method as an Inbox consumer handler, and the source generator wraps it with idempotency checks and transaction management:
+Mark an event handler with `[InboxConsumer("consumer-id")]` from `EricksonLopez.Inbox` (`EricksonLopez.Inbox.Abstractions`) to pair deterministic consumer identification with `IIdempotencyChecker` or `IdempotentEventHandler<TEvent>`:
 
 ```csharp
-using EricksonLopez.Outbox.Contracts;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
 
+[InboxConsumer("billing-service.order-created-v1")]
 public class BillingMessageHandler
 {
     private readonly BillingDbContext _db;
+    private readonly IIdempotencyChecker _inbox;
 
-    public BillingMessageHandler(BillingDbContext db) => _db = db;
+    public BillingMessageHandler(BillingDbContext db, IIdempotencyChecker inbox)
+        => (_db, _inbox) = (db, inbox);
 
-    // The source generator generates the idempotency wrapper around this method.
-    // EventAlias must match the [OutboxMessage] alias of the producer event.
-    [InboxConsumer("order-created-v1")]
-    public async Task HandleOrderCreatedAsync(OrderCreatedEvent evt, CancellationToken ct)
+    public async Task<bool> HandleOrderCreatedAsync(
+        OrderCreatedEvent evt,
+        IInboxTransactionContext tx,
+        CancellationToken ct)
     {
-        // No idempotency boilerplate needed here — the generator handles it.
-        var invoice = new Invoice { OrderId = evt.OrderId, Amount = evt.Total };
-        _db.Invoices.Add(invoice);
-        await _db.SaveChangesAsync(ct);
+        return await _inbox.ExecuteIdempotentlyAsync(
+            evt.EventId.ToString(),
+            "billing-service.order-created-v1",
+            async token =>
+            {
+                var invoice = new Invoice { OrderId = evt.OrderId, Amount = evt.Total };
+                _db.Invoices.Add(invoice);
+                await _db.SaveChangesAsync(token);
+            },
+            tx,
+            ct);
     }
 }
 ```
 
 > [!NOTE]
-> `[InboxConsumerAttribute]` source generation is an incremental feature. When source generators are not available, use `IInboxIdempotencyChecker.ShouldProcessAsync()` directly (see [Level 3](level-03-real-use-cases.md)).
+> Use `IIdempotencyChecker.ExecuteIdempotentlyAsync()` or derive from `IdempotentEventHandler<TEvent>` (see [Level 3](level-03-real-use-cases.md) and [Level 10](level-10-enterprise-architecture.md)).
 
 ---
 

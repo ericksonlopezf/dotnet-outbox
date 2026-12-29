@@ -32,18 +32,29 @@ public sealed class OutboxIntegrationEventAliasCodeFixProvider : CodeFixProvider
     /// <inheritdoc/>
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = (await context.Document.GetSyntaxRootAsync(context.CancellationToken))!;
-
         var diagnostic = context.Diagnostics[0];
-        var diagnosticSpan = diagnostic.Location.SourceSpan;
+        if (diagnostic.Location == Location.None || !diagnostic.Location.IsInSource)
+        {
+            return;
+        }
 
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return;
+        }
+
+        var diagnosticSpan = diagnostic.Location.SourceSpan;
         var typeDecl = root.FindToken(diagnosticSpan.Start)
             .Parent?
             .AncestorsAndSelf()
             .OfType<TypeDeclarationSyntax>()
             .FirstOrDefault();
 
-        if (typeDecl is null) return;
+        if (typeDecl is null)
+        {
+            return;
+        }
 
         context.RegisterCodeFix(
             CodeAction.Create(
@@ -58,7 +69,7 @@ public sealed class OutboxIntegrationEventAliasCodeFixProvider : CodeFixProvider
         TypeDeclarationSyntax typeDecl,
         CancellationToken ct)
     {
-        var root = (await document.GetSyntaxRootAsync(ct))!;
+        var root = (await document.GetSyntaxRootAsync(ct).ConfigureAwait(false))!;
 
         var typeName = typeDecl.Identifier.Text;
         var alias = ToKebabCase(typeName);
@@ -82,15 +93,6 @@ public sealed class OutboxIntegrationEventAliasCodeFixProvider : CodeFixProvider
         return document.WithSyntaxRoot(newRoot);
     }
 
-    internal static string ToKebabCase(string input)
-    {
-        var result = new StringBuilder();
-        for (int i = 0; i < input.Length; i++)
-        {
-            if (i > 0 && char.IsUpper(input[i]))
-                result.Append('.');
-            result.Append(char.ToLowerInvariant(input[i]));
-        }
-        return result.ToString();
-    }
+    internal static string ToKebabCase(string input) =>
+        OutboxMissingAliasCodeFixProvider.ToKebabCase(input);
 }

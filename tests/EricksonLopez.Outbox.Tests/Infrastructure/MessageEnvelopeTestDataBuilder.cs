@@ -6,10 +6,6 @@ using EricksonLopez.Outbox;
 
 namespace EricksonLopez.Outbox.Tests.Infrastructure;
 
-/// <summary>
-/// Fluent test data builder for <see cref="MessageEnvelope{T}"/> with sensible defaults.
-/// </summary>
-/// <typeparam name="T">The payload type.</typeparam>
 public sealed class MessageEnvelopeTestDataBuilder<T> where T : notnull
 {
     private T _payload;
@@ -67,9 +63,6 @@ public sealed class MessageEnvelopeTestDataBuilder<T> where T : notnull
     public static implicit operator MessageEnvelope<T>(MessageEnvelopeTestDataBuilder<T> builder) => builder.Build();
 }
 
-/// <summary>
-/// Static helper factory for <see cref="MessageEnvelopeTestDataBuilder{T}"/>.
-/// </summary>
 public static class MessageEnvelopeTestDataBuilder
 {
     public static MessageEnvelopeTestDataBuilder<T> Create<T>(T payload) where T : notnull

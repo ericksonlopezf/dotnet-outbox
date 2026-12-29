@@ -1,8 +1,9 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Buffers;
-using System.IO;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Reflection;
 using AwesomeAssertions;
 using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Hosting;
@@ -24,6 +25,35 @@ public class ProtobufOutboxSerializerTests
 
         [ProtoMember(2)]
         public string Name { get; set; } = string.Empty;
+    }
+
+    private sealed class TrackingBufferWriter : IBufferWriter<byte>
+    {
+        private readonly ArrayBufferWriter<byte> _inner = new();
+
+        public int GetSpanCallCount { get; private set; }
+
+        public int AdvanceCallCount { get; private set; }
+
+        public ReadOnlySpan<byte> WrittenSpan => _inner.WrittenSpan;
+
+        public void Advance(int count)
+        {
+            AdvanceCallCount++;
+            _inner.Advance(count);
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            GetSpanCallCount++;
+            return _inner.GetMemory(sizeHint);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            GetSpanCallCount++;
+            return _inner.GetSpan(sizeHint);
+        }
     }
 
     [Fact]
@@ -89,6 +119,43 @@ public class ProtobufOutboxSerializerTests
         var deserialized = serializer.Deserialize<TestProtoMessage>(array);
         deserialized.Id.Should().Be(99);
         deserialized.Name.Should().Be("BufferWriter");
+    }
+
+    [Fact]
+    public void Serialize_ToBufferWriter_And_Deserialize_FromSlicedSpan_WriteDirectlyAndRoundTrip()
+    {
+        var serializer = new ProtobufOutboxSerializer();
+        var largeName = new string('X', 8192);
+        var original = new TestProtoMessage { Id = 777, Name = largeName };
+
+        var trackingWriter = new TrackingBufferWriter();
+        serializer.Serialize(original, trackingWriter);
+
+        trackingWriter.GetSpanCallCount.Should().BeGreaterThan(0);
+        trackingWriter.AdvanceCallCount.Should().BeGreaterThan(0);
+
+        // Slice inside a larger padded buffer to verify span bounds fidelity
+        var padded = new byte[trackingWriter.WrittenSpan.Length + 32];
+        Array.Fill(padded, (byte)0xFF);
+        trackingWriter.WrittenSpan.CopyTo(padded.AsSpan(16, trackingWriter.WrittenSpan.Length));
+
+        var slice = new ReadOnlySpan<byte>(padded, 16, trackingWriter.WrittenSpan.Length);
+        var deserialized = serializer.Deserialize<TestProtoMessage>(slice);
+
+        deserialized.Id.Should().Be(777);
+        deserialized.Name.Should().Be(largeName);
+    }
+
+    [Fact]
+    public void ProtobufOutboxSerializer_ShouldNotHaveDeceptiveUnconditionalSuppressMessageAttributes()
+    {
+        var type = typeof(ProtobufOutboxSerializer);
+        type.GetCustomAttributes<UnconditionalSuppressMessageAttribute>().Should().BeEmpty();
+
+        foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        {
+            method.GetCustomAttributes<UnconditionalSuppressMessageAttribute>().Should().BeEmpty();
+        }
     }
 
     [Fact]

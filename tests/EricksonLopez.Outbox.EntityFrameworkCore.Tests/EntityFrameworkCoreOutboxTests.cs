@@ -39,7 +39,6 @@ public class TestDbContext : DbContext
     public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
 
     public DbSet<OutboxMessageEntity> Messages => Set<OutboxMessageEntity>();
-    public DbSet<IdempotencyRecordEntity> IdempotencyRecords => Set<IdempotencyRecordEntity>();
     public DbSet<DeadLetterMessageEntity> DeadLetters => Set<DeadLetterMessageEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -160,7 +159,11 @@ public class EntityFrameworkCoreOutboxTests
     public async Task MarkAsDispatchedAsync_Should_Update_Status_To_Dispatched()
     {
         var dbName = Guid.NewGuid().ToString();
-        var sp = CreateServiceProvider(dbName);
+        var services = new ServiceCollection();
+        services.AddDbContext<TestDbContext>(options => options.UseInMemoryDatabase(dbName));
+        services.Configure<OutboxRuntimeOptions>(o => o.DeleteOnDispatch = false);
+        services.AddOutboxEntityFrameworkCore<TestDbContext>();
+        var sp = services.BuildServiceProvider();
         using var scope = sp.CreateScope();
         var repo = scope.ServiceProvider.GetRequiredService<IOutboxRepository>();
         var msgId = Guid.NewGuid();
@@ -202,26 +205,6 @@ public class EntityFrameworkCoreOutboxTests
 
         Func<Task> act = async () => await repo.MarkAsDispatchedAsync(null!);
         await act.Should().ThrowAsync<ArgumentNullException>();
-    }
-
-    [Fact]
-    public async Task TryInsertAsync_Idempotency_Should_Prevent_Duplicates()
-    {
-        var dbName = Guid.NewGuid().ToString();
-        var sp = CreateServiceProvider(dbName);
-        using var dbContext = CreateDbContext(dbName);
-        var repo = new EntityFrameworkCoreIdempotencyRepository<TestDbContext>(sp);
-
-        var record = new IdempotencyRecord("msg-1", "consumer-a", DateTimeOffset.UtcNow);
-
-        var first = await repo.TryInsertAsync(record, null!);
-        await dbContext.SaveChangesAsync();
-        first.Should().BeTrue();
-
-        var second = await repo.TryInsertAsync(record, null!);
-        second.Should().BeFalse();
-
-
     }
 
     [Fact]
@@ -319,34 +302,6 @@ public class EntityFrameworkCoreOutboxTests
         // Zero stale messages
         var zero = await repo.ReclaimStaleMessagesAsync(TimeSpan.FromHours(1));
         zero.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task IdempotencyRepository_PurgeExpiredRecordsAsync_Should_Remove_Old_Records()
-    {
-        var dbName = Guid.NewGuid().ToString();
-        var sp = CreateServiceProvider(dbName);
-        var repo = new EntityFrameworkCoreIdempotencyRepository<TestDbContext>(sp);
-
-        using (var scope = sp.CreateScope())
-        {
-            var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-            dbContext.IdempotencyRecords.Add(new IdempotencyRecordEntity { MessageId = "m1", ConsumerId = "c1", ProcessedAt = DateTimeOffset.UtcNow.AddDays(-2) });
-            dbContext.IdempotencyRecords.Add(new IdempotencyRecordEntity { MessageId = "m2", ConsumerId = "c2", ProcessedAt = DateTimeOffset.UtcNow });
-            await dbContext.SaveChangesAsync();
-        }
-
-        await repo.PurgeExpiredRecordsAsync(DateTimeOffset.UtcNow.AddDays(-1));
-
-        using (var scope = sp.CreateScope())
-        {
-            var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-            var count = await dbContext.IdempotencyRecords.CountAsync();
-            count.Should().Be(1);
-        }
-
-        // Test empty purge doesn't fail
-        await repo.PurgeExpiredRecordsAsync(DateTimeOffset.UtcNow.AddDays(-10));
     }
 
     [Fact]
@@ -450,15 +405,7 @@ public class EntityFrameworkCoreOutboxTests
         dlqEntity.FindProperty("RetryCount")!.GetColumnName().Should().Be("retry_count");
         dlqEntity.FindProperty("Reason")!.GetColumnName().Should().Be("reason");
         dlqEntity.FindProperty("LastError")!.GetColumnName().Should().Be("last_error");
-
-        var idempotencyEntity = model.FindEntityType(typeof(IdempotencyRecordEntity));
-        idempotencyEntity.Should().NotBeNull();
-        idempotencyEntity!.GetTableName().Should().Be("idempotency");
-        idempotencyEntity.GetSchema().Should().Be("outbox");
-        idempotencyEntity.FindPrimaryKey()!.Properties.Select(p => p.Name).Should().BeEquivalentTo("MessageId", "ConsumerId");
-        idempotencyEntity.FindProperty("MessageId")!.GetColumnName().Should().Be("message_id");
-        idempotencyEntity.FindProperty("ConsumerId")!.GetColumnName().Should().Be("consumer_id");
-        idempotencyEntity.FindProperty("ProcessedAt")!.GetColumnName().Should().Be("processed_at");
+        outboxEntity.FindProperty("FencingToken")!.GetColumnName().Should().Be("fencing_token");
     }
 
     [Fact]
@@ -470,7 +417,6 @@ public class EntityFrameworkCoreOutboxTests
 
         var sp = services.BuildServiceProvider();
         sp.GetRequiredService<IOutboxRepository>().Should().BeOfType<EntityFrameworkCoreOutboxRepository<TestDbContext>>();
-        sp.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<EntityFrameworkCoreIdempotencyRepository<TestDbContext>>();
         sp.GetRequiredService<IDeadLetterRepository>().Should().BeOfType<EntityFrameworkCoreDeadLetterRepository<TestDbContext>>();
 
         var descriptor = services.SingleOrDefault(d => d.ServiceType == typeof(IOutbox));
@@ -499,23 +445,6 @@ public class EntityFrameworkCoreOutboxTests
 
         count = await repo.GetPendingCountAsync();
         count.Should().Be(2);
-    }
-
-    [Fact]
-    public void IdempotencyRecordEntity_ToModel_Should_Map_Properties()
-    {
-        var entity = new IdempotencyRecordEntity
-        {
-            MessageId = "msg-123",
-            ConsumerId = "cons-456",
-            ProcessedAt = new DateTimeOffset(2023, 1, 1, 0, 0, 0, TimeSpan.Zero)
-        };
-
-        var model = entity.ToModel();
-
-        model.MessageId.Should().Be("msg-123");
-        model.ConsumerId.Should().Be("cons-456");
-        model.ProcessedAt.Should().Be(entity.ProcessedAt);
     }
 
     [Fact]
@@ -599,9 +528,6 @@ public class EntityFrameworkCoreOutboxTests
 
         var actDead = () => new EntityFrameworkCoreDeadLetterRepository<TestDbContext>(null!);
         actDead.Should().Throw<ArgumentNullException>().WithParameterName("serviceProvider");
-
-        var actIdem = () => new EntityFrameworkCoreIdempotencyRepository<TestDbContext>(null!);
-        actIdem.Should().Throw<ArgumentNullException>().WithParameterName("serviceProvider");
     }
 
     [Fact]
@@ -656,7 +582,10 @@ public class EntityFrameworkCoreOutboxTests
         var services = new ServiceCollection();
         var dbName = Guid.NewGuid().ToString();
         services.AddDbContext<TestDbContext>(options => options.UseInMemoryDatabase(dbName));
-        services.AddScoped<IOutboxRepository>(sp => new EntityFrameworkCoreOutboxRepository<TestDbContext>(sp, fakeTime));
+        services.AddScoped<IOutboxRepository>(sp => new EntityFrameworkCoreOutboxRepository<TestDbContext>(
+            sp,
+            Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions { DeleteOnDispatch = false }),
+            fakeTime));
         var sp = services.BuildServiceProvider();
 
         using (var scope = sp.CreateScope())
@@ -703,7 +632,10 @@ public class EntityFrameworkCoreOutboxTests
         var services = new ServiceCollection();
         var dbName = Guid.NewGuid().ToString();
         services.AddDbContext<TestDbContext>(options => options.UseInMemoryDatabase(dbName));
-        services.AddScoped<IOutboxRepository>(sp => new EntityFrameworkCoreOutboxRepository<TestDbContext>(sp, fakeTime));
+        services.AddScoped<IOutboxRepository>(sp => new EntityFrameworkCoreOutboxRepository<TestDbContext>(
+            sp,
+            Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions { DeleteOnDispatch = false }),
+            fakeTime));
         var sp = services.BuildServiceProvider();
 
         var staleTimeout = TimeSpan.FromMinutes(5);
@@ -822,48 +754,6 @@ public class EntityFrameworkCoreOutboxTests
     }
 
     [Fact]
-    public async Task IdempotencyRepository_PurgeExpiredRecordsAsync_PurgesOldRecords()
-    {
-        var dbName = Guid.NewGuid().ToString();
-        var sp = CreateServiceProvider(dbName);
-
-        var olderThan = new DateTimeOffset(2026, 8, 22, 12, 0, 0, TimeSpan.Zero);
-
-        var recOld = new IdempotencyRecord("msg-1", "consumer-1", olderThan.AddHours(-1));
-        var recNew = new IdempotencyRecord("msg-2", "consumer-1", olderThan.AddHours(1));
-
-        using (var scope = sp.CreateScope())
-        {
-            var idemRepo = scope.ServiceProvider.GetRequiredService<IIdempotencyRepository>();
-            var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-            await idemRepo.TryInsertAsync(recOld);
-            await idemRepo.TryInsertAsync(recNew);
-            await dbContext.SaveChangesAsync();
-        }
-
-        using (var scope = sp.CreateScope())
-        {
-            var idemRepo = scope.ServiceProvider.GetRequiredService<IIdempotencyRepository>();
-            await idemRepo.PurgeExpiredRecordsAsync(olderThan);
-        }
-
-        using (var scope = sp.CreateScope())
-        {
-            var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-            var remaining = await dbContext.IdempotencyRecords.ToListAsync();
-            remaining.Should().HaveCount(1);
-            remaining[0].MessageId.Should().Be("msg-2");
-        }
-
-        using (var scope = sp.CreateScope())
-        {
-            var idemRepo = scope.ServiceProvider.GetRequiredService<IIdempotencyRepository>();
-            // Calling again when no records match olderThan should not fail
-            await idemRepo.PurgeExpiredRecordsAsync(olderThan);
-        }
-    }
-
-    [Fact]
     public async Task FetchPendingAsync_WhenNoMessages_DoesNotCallSaveChangesAsync()
     {
         var interceptor = new TestSaveChangesInterceptor();
@@ -883,17 +773,6 @@ public class EntityFrameworkCoreOutboxTests
         var deadRepo = sp.GetRequiredService<IDeadLetterRepository>();
 
         await deadRepo.PurgeAsync(DateTimeOffset.UtcNow);
-        interceptor.SaveChangesCount.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task IdempotencyRepository_PurgeExpiredRecordsAsync_WhenNoMatchingRecords_DoesNotCallSaveChangesAsync()
-    {
-        var interceptor = new TestSaveChangesInterceptor();
-        var sp = CreateServiceProvider(Guid.NewGuid().ToString(), interceptor);
-        var idemRepo = sp.GetRequiredService<IIdempotencyRepository>();
-
-        await idemRepo.PurgeExpiredRecordsAsync(DateTimeOffset.UtcNow);
         interceptor.SaveChangesCount.Should().Be(0);
     }
 
@@ -940,7 +819,10 @@ public class EntityFrameworkCoreOutboxTests
         var services = new ServiceCollection();
         var dbName = Guid.NewGuid().ToString();
         services.AddDbContext<TestDbContext>(options => options.UseInMemoryDatabase(dbName));
-        services.AddScoped<IOutboxRepository>(sp => new EntityFrameworkCoreOutboxRepository<TestDbContext>(sp, fakeTime));
+        services.AddScoped<IOutboxRepository>(sp => new EntityFrameworkCoreOutboxRepository<TestDbContext>(
+            sp,
+            Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions { DeleteOnDispatch = false }),
+            fakeTime));
         var sp = services.BuildServiceProvider();
 
         var msgId = Guid.NewGuid();

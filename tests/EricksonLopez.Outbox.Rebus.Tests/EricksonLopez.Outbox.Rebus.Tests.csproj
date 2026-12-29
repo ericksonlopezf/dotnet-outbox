@@ -4,14 +4,17 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <NuGetAudit>false</NuGetAudit>
-    <NoWarn>$(NoWarn);CA1305;CS1591;CA1707;CS8618</NoWarn>
+    <NoWarn>$(NoWarn);CA1305;CS1591;CA1707</NoWarn>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="AwesomeAssertions" />
-    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="coverlet.collector">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="coverlet.msbuild">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
@@ -29,5 +32,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Rebus\EricksonLopez.Outbox.Rebus.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.Outbox.Testing\EricksonLopez.Outbox.Testing.csproj" />
   </ItemGroup>
 </Project>

@@ -38,10 +38,18 @@ public sealed record JitterRetryPolicy(
     /// <inheritdoc/>
     public override TimeSpan? GetNextDelay(int currentAttempt)
     {
-        if (currentAttempt >= MaxAttempts) return null;
+        if (currentAttempt >= MaxAttempts)
+        {
+            return null;
+        }
 
-        // Exponential base delay
-        var baseMs = InitialDelay.TotalMilliseconds * Math.Pow(Factor, currentAttempt - 1);
+        int clampedAttempt = Math.Min(Math.Max(1, currentAttempt), 30);
+        var baseMs = InitialDelay.TotalMilliseconds * Math.Pow(Factor, clampedAttempt - 1);
+        var maxMs = TimeSpan.FromHours(24).TotalMilliseconds;
+        if (double.IsNaN(baseMs) || double.IsInfinity(baseMs) || baseMs > maxMs)
+        {
+            baseMs = maxMs;
+        }
 
         if (MaxDelay.HasValue)
         {
@@ -50,7 +58,7 @@ public sealed record JitterRetryPolicy(
 
         // Add ±JitterFactor random deviation to the base: (2.0 * nextDouble - 1.0) is in [-1.0, 1.0]
         var jitterMs = baseMs * JitterFactor * (2.0 * _randomDoubleProvider() - 1.0);
-        var total = Math.Max(0, baseMs + jitterMs);
+        var total = Math.Max(0, Math.Min(maxMs, baseMs + jitterMs));
 
         return TimeSpan.FromMilliseconds(total);
     }

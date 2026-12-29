@@ -268,6 +268,25 @@ public class OutboxStartupValidatorTests
         var validator = new OutboxStartupValidator(Substitute.For<IServiceProvider>(), NullLogger<OutboxStartupValidator>.Instance);
         await validator.StopAsync(CancellationToken.None);
     }
+
+    [Fact]
+    public async Task StartAsync_WithValidateScopesTrueAndScopedRepository_ResolvesInsideScopeWithoutError()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IOutboxSerializer>());
+        services.AddSingleton(Substitute.For<IOutboxMessageTypeResolver>());
+        services.AddScoped(_ => Substitute.For<IOutboxRepository>());
+
+        await using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var logger = new TrackingValidatorLogger();
+        var validator = new OutboxStartupValidator(sp, logger);
+
+        await validator.StartAsync(CancellationToken.None);
+
+        logger.ProducerOnlyCount.Should().Be(1);
+        logger.FailedCount.Should().Be(0);
+    }
 }
 
 

@@ -10,32 +10,6 @@ namespace EricksonLopez.Outbox.EntityFrameworkCore.Tests;
 public class EntityTests
 {
     [Fact]
-    public void IdempotencyRecordEntity_Defaults_ShouldBeExpected()
-    {
-        var entity = new IdempotencyRecordEntity();
-        entity.MessageId.Should().BeEmpty();
-        entity.ConsumerId.Should().BeEmpty();
-        entity.ProcessedAt.Should().Be(default);
-    }
-
-    [Fact]
-    public void IdempotencyRecordEntity_FromModel_And_ToModel_Roundtrip()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var model = new IdempotencyRecord("msg-123", "consumer-abc", now);
-
-        var entity = IdempotencyRecordEntity.FromModel(model);
-        entity.MessageId.Should().Be("msg-123");
-        entity.ConsumerId.Should().Be("consumer-abc");
-        entity.ProcessedAt.Should().Be(now);
-
-        var roundtrip = entity.ToModel();
-        roundtrip.MessageId.Should().Be("msg-123");
-        roundtrip.ConsumerId.Should().Be("consumer-abc");
-        roundtrip.ProcessedAt.Should().Be(now);
-    }
-
-    [Fact]
     public void OutboxMessageEntity_Defaults_ShouldBeExpected()
     {
         var entity = new OutboxMessageEntity();
@@ -50,6 +24,7 @@ public class EntityTests
         entity.DeliverAt.Should().BeNull();
         entity.State.Should().Be(0);
         entity.RetryCount.Should().Be(0);
+        entity.FencingToken.Should().Be(0L);
         entity.Error.Should().BeNull();
     }
 
@@ -75,7 +50,10 @@ public class EntityTests
             DeliverAt: deliverAt,
             Status: OutboxMessageStatus.InFlight,
             RetryCount: 3,
-            Error: "Some transient error");
+            Error: "Some transient error")
+        {
+            FencingToken = 7L
+        };
 
         var entity = OutboxMessageEntity.FromModel(model);
         entity.Id.Should().Be(id);
@@ -89,6 +67,7 @@ public class EntityTests
         entity.DeliverAt.Should().Be(deliverAt);
         entity.State.Should().Be((int)OutboxMessageStatus.InFlight);
         entity.RetryCount.Should().Be(3);
+        entity.FencingToken.Should().Be(7L);
         entity.Error.Should().Be("Some transient error");
 
         var roundtrip = entity.ToModel();
@@ -103,6 +82,7 @@ public class EntityTests
         roundtrip.DeliverAt.Should().Be(deliverAt);
         roundtrip.Status.Should().Be(OutboxMessageStatus.InFlight);
         roundtrip.RetryCount.Should().Be(3);
+        roundtrip.FencingToken.Should().Be(7L);
         roundtrip.Error.Should().Be("Some transient error");
     }
 
@@ -253,5 +233,26 @@ public class EntityTests
         var model = entity.ToModel();
 
         Encoding.UTF8.GetString(model.Headers.Span).Should().Be("{\"Key\":\"Value\"}");
+    }
+
+    [Fact]
+    public void OutboxMessageEntity_FromModel_WhenHeadersEmpty_DefaultsHeadersJsonToEmptyObject()
+    {
+        var model = new OutboxMessage(
+            Guid.NewGuid(),
+            "OrderPlaced",
+            Encoding.UTF8.GetBytes("{}"),
+            null,
+            null,
+            ReadOnlyMemory<byte>.Empty,
+            DateTimeOffset.UtcNow,
+            null,
+            null,
+            OutboxMessageStatus.Pending,
+            0,
+            null);
+
+        var entity = OutboxMessageEntity.FromModel(model);
+        entity.HeadersJson.Should().Be("{}");
     }
 }

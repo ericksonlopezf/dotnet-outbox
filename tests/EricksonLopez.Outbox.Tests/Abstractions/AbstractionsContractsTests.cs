@@ -79,61 +79,6 @@ public class AbstractionsContractsTests
             .WithMessage("*The alias cannot be null or empty*");
     }
 
-    [Fact]
-    public void InboxConsumerAttribute_ValidEventAlias_SetsProperties()
-    {
-        var attr1 = new InboxConsumerAttribute("order.placed");
-        attr1.EventAlias.Should().Be("order.placed");
-        attr1.MaxAgeMinutes.Should().Be(0);
-
-        var attr2 = new InboxConsumerAttribute("order.placed", 60);
-        attr2.EventAlias.Should().Be("order.placed");
-        attr2.MaxAgeMinutes.Should().Be(60);
-
-        attr2.MaxAgeMinutes = 120;
-        attr2.MaxAgeMinutes.Should().Be(120);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void InboxConsumerAttribute_InvalidEventAlias_ThrowsArgumentException(string? invalidAlias)
-    {
-        Action act1 = () => _ = new InboxConsumerAttribute(invalidAlias!);
-        act1.Should().Throw<ArgumentException>()
-            .WithParameterName("eventAlias")
-            .WithMessage("*The event alias cannot be null or empty*");
-
-        Action act2 = () => _ = new InboxConsumerAttribute(invalidAlias!, 30);
-        act2.Should().Throw<ArgumentException>()
-            .WithParameterName("eventAlias")
-            .WithMessage("*The event alias cannot be null or empty*");
-    }
-
-    [Fact]
-    public void IdempotentConsumerAttribute_CanBeInstantiated()
-    {
-        var attr = new IdempotentConsumerAttribute();
-        attr.Should().NotBeNull();
-    }
-
-    [Fact]
-    public void IdempotencyRecord_PropertiesAndEquality_WorkCorrectly()
-    {
-        var now = DateTimeOffset.UtcNow;
-        var record1 = new IdempotencyRecord("msg-1", "consumer-1", now);
-        var record2 = new IdempotencyRecord("msg-1", "consumer-1", now);
-        var record3 = new IdempotencyRecord("msg-2", "consumer-1", now);
-
-        record1.MessageId.Should().Be("msg-1");
-        record1.ConsumerId.Should().Be("consumer-1");
-        record1.ProcessedAt.Should().Be(now);
-
-        record1.Should().Be(record2);
-        record1.Should().NotBe(record3);
-    }
-
     private sealed class CustomTransactionContext : IOutboxTransactionContext
     {
         public object Transaction { get; set; } = "custom-tx";

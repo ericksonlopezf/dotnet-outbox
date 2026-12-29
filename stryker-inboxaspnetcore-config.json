@@ -1,8 +1,8 @@
 {
   "stryker-config": {
-    "project": "EricksonLopez.Outbox.Inbox.AspNetCore.csproj",
+    "project": "EricksonLopez.Inbox.AspNetCore.csproj",
     "test-projects": [
-      "EricksonLopez.Outbox.Inbox.AspNetCore.Tests.csproj"
+      "EricksonLopez.Inbox.AspNetCore.Tests.csproj"
     ],
     "mutate": [
       "**/*.cs",
@@ -32,10 +32,7 @@
       "GetHashCode",
       "Equals"
     ],
-    "ignore-mutations": [
-      "Initializer",
-      "String"
-    ],
+    "ignore-mutations": [],
     "concurrency": 2
   }
 }

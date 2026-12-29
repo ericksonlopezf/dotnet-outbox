@@ -1,9 +1,7 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using System.Threading;
-using EricksonLopez.Result;
 
 namespace EricksonLopez.Outbox.Diagnostics;
 
@@ -15,52 +13,23 @@ namespace EricksonLopez.Outbox.Diagnostics;
 /// All instruments follow OpenTelemetry semantic conventions for messaging.
 /// </para>
 /// <para>
-/// <b>Static Meter — Design Decision</b>: <see cref="Meter"/> is a static global field following
-/// the same pattern used by .NET runtime metrics (e.g., <c>System.Net.Http</c>,
-/// <c>System.Runtime</c>). For a library (not an application), static meters are the
-/// established approach per the OpenTelemetry .NET guidance.
+/// Meter Lifecycle: <see cref="Meter"/> is created from the injected <see cref="IMeterFactory"/> when available,
+/// or falls back to a standalone <see cref="System.Diagnostics.Metrics.Meter"/> instance disposed when <see cref="Dispose"/> is called.
 /// </para>
 /// <para>
-/// <b>Test isolation</b>: Because the <see cref="Meter"/> is static, counter values accumulate
-/// across test runs within the same process. Tests that assert on metric values should use:
+/// Test isolation: when testing metric emissions, use <see cref="MeterListener"/> or a scoped
+/// <c>IMeterFactory</c> / <c>InMemoryExporter</c> per test.
+/// </para>
+/// <para>
+/// Cardinality warning for the <c>message_type</c> tag: several histograms and counters emit a <c>message_type</c> tag
+/// (the alias from <c>[OutboxMessage("your.alias")]</c>), creating a distinct time series per unique alias.
+/// To control cardinality:
+/// </para>
 /// <list type="bullet">
-///   <item>
-///     <c>MeterListener</c> (built-in, zero-dependency): subscribe to the meter before the
-///     operation under test and assert on recorded values within the listener scope.
-///   </item>
-///   <item>
-///     <c>OpenTelemetry.Testing</c> / <c>InMemoryExporter</c>: configure a scoped exporter
-///     per-test to capture only that test's metrics.
-///   </item>
+///   <item><description>Use short, stable aliases (for example, <c>"order.created.v1"</c>) instead of unbounded dynamic names.</description></item>
+///   <item><description>Set <see cref="OutboxRuntimeOptions.IncludeMessageTypeTag"/> to <see langword="false"/> to omit the tag from metrics.</description></item>
+///   <item><description>Configure collector or scraper relabeling rules if needed.</description></item>
 /// </list>
-/// </para>
-/// <para>
-/// <b>IMeterFactory alternative (deferred)</b>: DI-scoped meters via <c>IMeterFactory</c>
-/// (.NET 8+) would provide automatic test isolation. This was evaluated but deferred because:
-/// it would require passing <c>IMeterFactory</c> through <c>AdaptivePoller</c>,
-/// <c>OutboxChannel</c>, and all consumers — a significant API surface change for a
-/// benefit that's primarily relevant to testing. This will be revisited in v2.0.
-/// </para>
-/// <para>
-/// <b>AUDIT-FIX P1-E — Cardinality warning for <c>message_type</c> tag:</b><br/>
-/// Several histograms and counters use a <c>message_type</c> tag (the alias string from
-/// <c>[OutboxMessage("your.alias")]</c>). Each unique alias creates a separate time series
-/// in your metrics backend (Prometheus, OTEL Collector, etc.).
-/// </para>
-/// <para>
-/// With <b>N distinct message types</b>, each tagged instrument creates N time series.
-/// For 10 message types across 6 instruments = 60 active time series — acceptable.
-/// For 100+ message types across 6 instruments = 600+ active time series — may cause
-/// cardinality issues in Prometheus with default limits (default: 10,000 series).
-/// </para>
-/// <para>
-/// If cardinality becomes a concern, consider:
-/// <list type="bullet">
-///   <item>Using short, stable aliases (e.g., <c>"order.created.v1"</c>) instead of FQDN-style names.</item>
-///   <item>Setting <c>OutboxRuntimeOptions.IncludeMessageTypeTag = false</c> to omit the tag entirely from all metrics.</item>
-///   <item>Configuring Prometheus relabeling to drop the tag at the scrape level.</item>
-/// </list>
-/// </para>
 /// </remarks>
 public sealed class OutboxMetrics : IDisposable
 {
@@ -69,6 +38,11 @@ public sealed class OutboxMetrics : IDisposable
     /// Gets the canonical name of the Outbox meter.
     /// </summary>
     public const string MeterName = "EricksonLopez.Outbox";
+
+    /// <summary>
+    /// Gets the semantic version reported by the Outbox meter.
+    /// </summary>
+    public const string MeterVersion = "5.0.0";
 
     /// <summary>
     /// Gets the meter instance used to create OpenTelemetry instruments.
@@ -137,8 +111,8 @@ public sealed class OutboxMetrics : IDisposable
     /// <param name="meterFactory">An optional meter factory to resolve the meter instance.</param>
     public OutboxMetrics(IMeterFactory? meterFactory = null)
     {
-        Meter = meterFactory?.Create(new MeterOptions(MeterName) { Version = "3.0.0" })
-                ?? new Meter(MeterName, "3.0.0");
+        Meter = meterFactory?.Create(new MeterOptions(MeterName) { Version = MeterVersion })
+                ?? new Meter(MeterName, MeterVersion);
 
         MessagesDispatched = Meter.CreateCounter<long>("messaging.outbox.messages.dispatched", "{message}", "Total messages successfully dispatched to the broker.");
         DispatchFailures = Meter.CreateCounter<long>("messaging.outbox.dispatch.errors", "{message}", "Total dispatch failures. Tag 'error.type' = 'transient' | 'fatal'.");
@@ -176,9 +150,26 @@ public sealed class OutboxMetrics : IDisposable
     /// </summary>
     /// <param name="seconds">The duration in seconds.</param>
     /// <param name="messageType">The message type alias or 'batch'.</param>
-    public void RecordStoreDuration(double seconds, string messageType)
+    public void RecordStoreDuration(double seconds, string messageType) =>
+        RecordStoreDuration(seconds, messageType, includeMessageTypeTag: true);
+
+    /// <summary>
+    /// Records the time taken to store a message or batch in the database, optionally omitting the <c>message_type</c> tag for cardinality control.
+    /// </summary>
+    /// <param name="seconds">The duration in seconds.</param>
+    /// <param name="messageType">The message type alias or 'batch'.</param>
+    /// <param name="includeMessageTypeTag"><see langword="true"/> to attach the <c>message_type</c> tag; <see langword="false"/> to omit it.</param>
+    public void RecordStoreDuration(double seconds, string messageType, bool includeMessageTypeTag)
     {
-        StoreDuration.Record(seconds, new System.Diagnostics.TagList { { "message_type", messageType } });
+        var clampedSeconds = Math.Max(0.0, seconds);
+        if (includeMessageTypeTag && !string.IsNullOrEmpty(messageType))
+        {
+            StoreDuration.Record(clampedSeconds, new TagList { { "message_type", messageType } });
+        }
+        else
+        {
+            StoreDuration.Record(clampedSeconds);
+        }
     }
 
     /// <summary>

@@ -1,5 +1,7 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
+using System.Data;
+using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -17,7 +19,7 @@ namespace EricksonLopez.Outbox.Storage.PostgreSql;
 /// </remarks>
 internal sealed class PostgreSqlVersionValidator : IHostedService
 {
-    private readonly NpgsqlDataSource _dataSource;
+    private readonly Func<CancellationToken, ValueTask<DbConnection>> _openConnectionAsync;
     private readonly ILogger<PostgreSqlVersionValidator> _logger;
 
     /// <summary>
@@ -26,23 +28,54 @@ internal sealed class PostgreSqlVersionValidator : IHostedService
     /// <param name="dataSource">The PostgreSQL data source to connect to.</param>
     /// <param name="logger">The logger that records validation warnings or errors.</param>
     public PostgreSqlVersionValidator(NpgsqlDataSource dataSource, ILogger<PostgreSqlVersionValidator> logger)
+        : this(
+            dataSource is null ? throw new ArgumentNullException(nameof(dataSource)) : (ct => OpenDataSourceAsync(dataSource, ct)),
+            logger)
     {
-        _dataSource = dataSource;
-        _logger = logger;
     }
+
+    internal static PostgreSqlVersionValidator CreateForTesting(
+        Func<DbConnection> connectionFactory,
+        ILogger<PostgreSqlVersionValidator> logger)
+    {
+        ArgumentNullException.ThrowIfNull(connectionFactory);
+        return new PostgreSqlVersionValidator(
+            async ct =>
+            {
+                var conn = connectionFactory();
+                if (conn.State != ConnectionState.Open)
+                {
+                    await conn.OpenAsync(ct).ConfigureAwait(false);
+                }
+                return conn;
+            },
+            logger);
+    }
+
+    private PostgreSqlVersionValidator(
+        Func<CancellationToken, ValueTask<DbConnection>> openConnectionAsync,
+        ILogger<PostgreSqlVersionValidator> logger)
+    {
+        _openConnectionAsync = openConnectionAsync;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
+
+    private static async ValueTask<DbConnection> OpenDataSourceAsync(NpgsqlDataSource dataSource, CancellationToken ct) =>
+        await dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
 
     /// <summary>
     /// Connects to the database to retrieve and validate the server version.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token that signals when the operation should be aborted.</param>
-    /// <returns>A task that represents the asynchronous startup validation.</returns>
-    /// <exception cref="NotSupportedException">Thrown if the PostgreSQL server version is strictly less than 15</exception>
+    /// <returns>A <see cref="Task"/> representing the asynchronous startup validation.</returns>
+    /// <exception cref="NotSupportedException">The connected PostgreSQL server version is strictly less than 15.</exception>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await using var conn = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await using var cmd = new NpgsqlCommand("SHOW server_version_num;", conn);
+            await using var conn = await _openConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SHOW server_version_num;";
 
             var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             if (result != null && int.TryParse(result.ToString(), out var versionNum))

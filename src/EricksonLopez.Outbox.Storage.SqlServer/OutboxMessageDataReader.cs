@@ -12,7 +12,7 @@ internal sealed class OutboxMessageDataReader : IDataReader, IDataRecord
 
     public OutboxMessageDataReader(ReadOnlyMemory<OutboxMessage> records) => _records = records;
 
-    public int FieldCount => 10;
+    public int FieldCount => 11;
     public bool Read() => ++_currentIndex < _records.Length;
 
     public object GetValue(int i)
@@ -30,6 +30,7 @@ internal sealed class OutboxMessageDataReader : IDataReader, IDataRecord
             7 => r.CreatedAt,
             8 => r.CreatedAt, // updated_at
             9 => (object?)r.DeliverAt ?? DBNull.Value,
+            10 => r.FencingToken,
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
     }
@@ -46,6 +47,7 @@ internal sealed class OutboxMessageDataReader : IDataReader, IDataRecord
         7 => "created_at",
         8 => "updated_at",
         9 => "deliver_at",
+        10 => "fencing_token",
         _ => throw new ArgumentOutOfRangeException(nameof(i))
     };
 
@@ -61,6 +63,7 @@ internal sealed class OutboxMessageDataReader : IDataReader, IDataRecord
         "created_at" => 7,
         "updated_at" => 8,
         "deliver_at" => 9,
+        "fencing_token" => 10,
         _ => -1
     };
 

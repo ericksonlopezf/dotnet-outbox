@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AwesomeAssertions;
 using EricksonLopez.Outbox.Serialization;
-using EricksonLopez.Result;
 using Xunit;
 
 namespace EricksonLopez.Outbox.Tests.Serialization;
@@ -219,19 +218,6 @@ public partial class NativeAotJsonSerializerTests
             if (IsLocked) CallsAfterLock++;
             return _inner.GetSpan(sizeHint);
         }
-    }
-
-    [Fact]
-    public void HeadersJsonContext_Default_Should_Serialize_And_Deserialize_Dictionary()
-    {
-        var dict = new Dictionary<string, string> { ["k1"] = "v1", ["k2"] = "v2" };
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(dict, HeadersJsonContext.Default.DictionaryStringString);
-        jsonBytes.Length.Should().BeGreaterThan(0);
-
-        var result = JsonSerializer.Deserialize(jsonBytes, HeadersJsonContext.Default.DictionaryStringString);
-        result.Should().NotBeNull();
-        result!["k1"].Should().Be("v1");
-        result["k2"].Should().Be("v2");
     }
 
     public class TestDto { public string Value { get; set; } = ""; }

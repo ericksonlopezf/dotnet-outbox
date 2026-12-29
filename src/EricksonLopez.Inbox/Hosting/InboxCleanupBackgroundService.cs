@@ -3,6 +3,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.Inbox.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,7 +16,8 @@ namespace EricksonLopez.Inbox.Hosting;
 /// </summary>
 public sealed class InboxCleanupBackgroundService : BackgroundService
 {
-    private readonly IInboxStore _inboxStore;
+    private readonly IInboxStore? _inboxStore;
+    private readonly IServiceScopeFactory? _scopeFactory;
     private readonly IOptions<InboxOptions> _options;
     private readonly ILogger<InboxCleanupBackgroundService> _logger;
     private readonly TimeProvider _timeProvider;
@@ -27,7 +29,7 @@ public sealed class InboxCleanupBackgroundService : BackgroundService
     /// <param name="options">The configured inbox options.</param>
     /// <param name="logger">Optional logger instance.</param>
     /// <param name="timeProvider">Optional time provider.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="inboxStore"/> or <paramref name="options"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="inboxStore"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     public InboxCleanupBackgroundService(
         IInboxStore inboxStore,
         IOptions<InboxOptions> options,
@@ -35,6 +37,18 @@ public sealed class InboxCleanupBackgroundService : BackgroundService
         TimeProvider? timeProvider = null)
     {
         _inboxStore = inboxStore ?? throw new ArgumentNullException(nameof(inboxStore));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _logger = logger ?? NullLogger<InboxCleanupBackgroundService>.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    internal InboxCleanupBackgroundService(
+        IServiceScopeFactory scopeFactory,
+        IOptions<InboxOptions> options,
+        ILogger<InboxCleanupBackgroundService>? logger = null,
+        TimeProvider? timeProvider = null)
+    {
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _logger = logger ?? NullLogger<InboxCleanupBackgroundService>.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -64,9 +78,19 @@ public sealed class InboxCleanupBackgroundService : BackgroundService
                 var threshold = _timeProvider.GetUtcNow().Subtract(options.RetentionPeriod);
                 _logger.LogDebug("Purging inbox entries older than {Threshold}", threshold);
 
-                await _inboxStore.PurgeExpiredEntriesAsync(threshold, stoppingToken).ConfigureAwait(false);
+                int purgedCount;
+                if (_scopeFactory is not null)
+                {
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var store = scope.ServiceProvider.GetRequiredService<IInboxStore>();
+                    purgedCount = await store.PurgeExpiredEntriesAsync(threshold, stoppingToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    purgedCount = await _inboxStore!.PurgeExpiredEntriesAsync(threshold, stoppingToken).ConfigureAwait(false);
+                }
 
-                _logger.LogDebug("Inbox sweep completed successfully.");
+                _logger.LogDebug("Inbox sweep completed successfully. PurgedCount={PurgedCount}", purgedCount);
             }
             // Stryker disable all 
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

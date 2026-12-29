@@ -82,30 +82,6 @@ public class OutboxAbstractionsTests
         metadata.GetValue("X-TRACE-ID").Should().BeNull();
     }
 
-    [Fact]
-    public void InboxConsumerAttribute_Two_Parameter_Constructor_Should_Set_Properties()
-    {
-        var attr = new InboxConsumerAttribute("order.created", 60);
-
-        attr.EventAlias.Should().Be("order.created");
-        attr.MaxAgeMinutes.Should().Be(60);
-
-        attr.MaxAgeMinutes = 120;
-        attr.MaxAgeMinutes.Should().Be(120);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData(null)]
-    public void InboxConsumerAttribute_Two_Parameter_Constructor_Should_Throw_On_Invalid_Alias(string? invalidAlias)
-    {
-        var act = () => new InboxConsumerAttribute(invalidAlias!, 30);
-        act.Should().Throw<ArgumentException>()
-            .WithParameterName("eventAlias")
-            .WithMessage("*The event alias cannot be null or empty.*");
-    }
-
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

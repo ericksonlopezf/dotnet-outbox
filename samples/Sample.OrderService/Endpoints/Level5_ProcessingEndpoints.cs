@@ -16,15 +16,10 @@ using Sample.OrderService.Domain.Aggregates.OrderAggregate;
 #pragma warning disable CA1861 // Prefer static readonly fields over constant array arguments
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 5 — Processing
-/// Demonstrates batch insertion (Batch Processing) with all available overloads.
-/// </summary>
 public static class Level5_ProcessingEndpoints
 {
     public static void MapLevel5Processing(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 5a: Batch via IEnumerable<T> (extension) ───────────────
         // OutboxExtensions.StoreAsync(IEnumerable<T>, ...) internally converts
         // the sequence to ReadOnlyMemory<T> using an array. Convenient for
         // small collections where the materialization overhead is acceptable.
@@ -39,9 +34,8 @@ public static class Level5_ProcessingEndpoints
             var events = Enumerable.Range(1, 10)
                 .Select(i => new OrderCreatedEvent(Guid.NewGuid(), $"BATCH-{i}", 100m * i, DateTimeOffset.UtcNow));
 
-            // StoreAsync(IEnumerable<T>, ...) — convenient extension.
-            // Internally: materializes to array → ReadOnlyMemory<T> → InsertBatchAsync SQL.
-            await outbox.StoreAsync(events, tx.ToOutboxContext(), ct);
+            // OutboxExtensions.StoreAsync(IEnumerable<T>, ...) — explicit extension invocation.
+            await OutboxExtensions.StoreAsync(outbox, events, tx.ToOutboxContext(), ct);
 
             await tx.CommitAsync(ct);
 
@@ -50,7 +44,6 @@ public static class Level5_ProcessingEndpoints
         .WithSummary("Level 5a - IOutbox.StoreAsync(IEnumerable<T>) — batch via extension")
         .WithTags("Level 5 — Processing");
 
-        // ─── Endpoint 5b: Batch via ReadOnlyMemory<T> (native overload) ──────
         // IOutbox.StoreAsync(ReadOnlyMemory<T>, ...) is the most efficient overload.
         // It avoids the intermediate ToArray() from IEnumerable. Ideal for:
         //   - Pre-rented buffers from ArrayPool.
@@ -88,7 +81,6 @@ public static class Level5_ProcessingEndpoints
         .WithSummary("Level 5b - IOutbox.StoreAsync(ReadOnlyMemory<T>) — high-performance batch")
         .WithTags("Level 5 — Processing");
 
-        // ─── Endpoint 5c: StoreAsync with explicit metadata ──────────────────
         // IOutbox.StoreAsync<TMessage>(message, transaction, metadata, deliverAt, ct)
         // — the maximum control overload: payload + metadata + scheduling in a single call.
         // Avoids the overhead of OutboxMessageBuilder when metadata is already built.
@@ -124,7 +116,6 @@ public static class Level5_ProcessingEndpoints
         .WithSummary("Level 5c - IOutbox.StoreAsync(msg, tx, metadata, deliverAt) — full control overload")
         .WithTags("Level 5 — Processing");
 
-        // ─── Endpoint 5d: Scheduled message delivery ──────────────────────────
         // OutboxMessageBuilder exposes two scheduling methods:
         //   - WithDelay(TimeSpan delay)       → deliverAt = UtcNow + delay
         //   - WithDeliverAt(DateTimeOffset)   → explicit absolute timestamp
@@ -186,7 +177,6 @@ public static class Level5_ProcessingEndpoints
         .WithSummary("Level 5d - WithDelay() and WithDeliverAt(): scheduled message delivery")
         .WithTags("Level 5 — Processing");
 
-        // ─── Endpoint 5e: EnqueueAsync() — semantic alias for StoreAsync() ────
         // OutboxPublishExtensions.EnqueueAsync() is a semantic alias for StoreAsync().
         // It provides the same functionality with a different name that aligns better
         // with queue-oriented mental models (MediatR, NServiceBus, MassTransit terminology).

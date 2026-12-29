@@ -21,7 +21,8 @@ public static class OutboxPublishExtensions
     /// <param name="message">The message instance to store.</param>
     /// <param name="transaction">The active database transaction context.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    /// <returns>A task representing the asynchronous store operation.</returns>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) store operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="outbox"/>, <paramref name="message"/>, or <paramref name="transaction"/> is <see langword="null"/>.</exception>
     public static ValueTask EnqueueAsync<TMessage>(
         this IOutbox outbox,
         TMessage message,
@@ -44,7 +45,8 @@ public static class OutboxPublishExtensions
     /// <param name="messages">A memory region containing the messages to store.</param>
     /// <param name="transaction">The active database transaction context.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    /// <returns>A task representing the asynchronous batch store operation.</returns>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) batch store operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="outbox"/> or <paramref name="transaction"/> is <see langword="null"/>.</exception>
     public static ValueTask EnqueueAsync<TMessage>(
         this IOutbox outbox,
         ReadOnlyMemory<TMessage> messages,
@@ -66,7 +68,8 @@ public static class OutboxPublishExtensions
     /// <param name="messages">The collection of messages to store.</param>
     /// <param name="transaction">The active database transaction context.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    /// <returns>A task representing the asynchronous batch store operation.</returns>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) batch store operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="outbox"/>, <paramref name="messages"/>, or <paramref name="transaction"/> is <see langword="null"/>.</exception>
     public static ValueTask EnqueueAsync<TMessage>(
         this IOutbox outbox,
         IEnumerable<TMessage> messages,
@@ -91,7 +94,8 @@ public static class OutboxPublishExtensions
     /// <param name="metadata">The metadata associated with the message.</param>
     /// <param name="deliverAt">An optional future timestamp indicating when the message should be dispatched.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    /// <returns>A task representing the asynchronous store operation.</returns>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) store operation.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="outbox"/>, <paramref name="message"/>, or <paramref name="transaction"/> is <see langword="null"/>.</exception>
     public static ValueTask EnqueueAsync<TMessage>(
         this IOutbox outbox,
         TMessage message,
@@ -115,10 +119,11 @@ public static class OutboxPublishExtensions
     /// <param name="outbox">The outbox instance.</param>
     /// <param name="message">The initial message payload to begin enriching.</param>
     /// <returns>A fluent builder instance to configure transaction, delay, and metadata.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="outbox"/> is <see langword="null"/>.</exception>
     public static OutboxMessageBuilder<TMessage> Publish<TMessage>(this IOutbox outbox, TMessage message) where TMessage : notnull
     {
         ArgumentNullException.ThrowIfNull(outbox);
-        return new OutboxMessageBuilder<TMessage>(outbox, message);
+        return new OutboxMessageBuilder<TMessage>(outbox, message, (outbox as DefaultOutbox)?.TimeProvider);
     }
 }
 

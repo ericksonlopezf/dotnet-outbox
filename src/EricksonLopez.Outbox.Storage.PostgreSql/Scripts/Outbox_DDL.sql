@@ -12,10 +12,9 @@ CREATE SCHEMA IF NOT EXISTS outbox;
 -- Column notes:
 --   type          → message type alias (e.g. "order.created.v1"), NOT CLR type name
 --   payload       → JSONB for query-ability, encryption hooks supported at app layer
---   state         → 0=Pending, 1=InFlight, 3=Failed, 4=DeadLettered
---                   NOTE: state=2 (Dispatched) is NEVER written to the database.
---                   Successfully dispatched rows are physically DELETED, not updated.
---                   Querying for state=2 will always return 0 rows.
+--   state         → 0=Pending, 1=InFlight, 2=Dispatched (when DeleteOnDispatch=false), 3=Failed, 4=DeadLettered
+--                   NOTE: When DeleteOnDispatch=true (default), dispatched rows are physically DELETED.
+--                   When DeleteOnDispatch=false, rows transition to state=2 and are purged by OutboxCleanupService.
 --   deliver_at    → NULL = immediate delivery; non-NULL = scheduled delivery
 --   retry_count   → incremented by RetryDispatcherInterceptor on each failure
 --   error         → last known error message, nullable
@@ -33,6 +32,7 @@ CREATE TABLE IF NOT EXISTS outbox.messages (
     processed_at    TIMESTAMPTZ,
     deliver_at      TIMESTAMPTZ,                           -- Scheduling: NULL = deliver ASAP
     retry_count     INT             NOT NULL DEFAULT 0,
+    fencing_token   BIGINT          NOT NULL DEFAULT 0,
     owner_id        UUID,
     error           TEXT,
     PRIMARY KEY (id, created_at)                           -- Composite PK for partitioning
@@ -43,19 +43,9 @@ CREATE TABLE IF NOT EXISTS outbox.messages_default
     PARTITION OF outbox.messages DEFAULT;
 
 -- =============================================================================
--- 2. Idempotency (Inbox) table
+-- 2. Dead Letter Queue table
 -- =============================================================================
-CREATE TABLE IF NOT EXISTS outbox.idempotency (
-    message_id      UUID            NOT NULL,
-    consumer_id     VARCHAR(255)    NOT NULL,
-    processed_at    TIMESTAMPTZ     NOT NULL,
-    PRIMARY KEY (message_id, consumer_id)
-);
-
--- =============================================================================
--- 3. Dead Letter Queue table
--- =============================================================================
-CREATE TABLE IF NOT EXISTS outbox.dead_letters (
+CREATE TABLE IF NOT EXISTS outbox.messages_dead_letters (
     id                  UUID            NOT NULL,
     original_message_id UUID            NOT NULL,
     type                VARCHAR(255)    NOT NULL,
@@ -143,9 +133,6 @@ CREATE TRIGGER outbox_new_messages_trigger
 --   3. CORRELATION_IDX    — Optional. Supports tracing queries from external systems.
 --      CREATE with CONCURRENTLY to avoid locking in production.
 --
---   4. IDEMPOTENCY_PK     — Already a PK (composite: message_id + consumer_id).
---      No additional index needed.
---
 --   Note: We deliberately avoid indexing the `payload` JSONB column at the base level
 --   because GIN indexes add significant write overhead and payload querying is not
 --   a core dispatcher use case.
@@ -161,38 +148,43 @@ CREATE TRIGGER outbox_new_messages_trigger
 -- =============================================================================
 
 -- 1a. Primary polling index for immediate messages: state ASC, created_at ASC (covering id)
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_pending_immediate_idx
+CREATE INDEX IF NOT EXISTS outbox_messages_pending_immediate_idx
     ON outbox.messages (state, created_at ASC)
     INCLUDE (id)
     WHERE state IN (0, 3) AND deliver_at IS NULL;
 
 -- 1b. Polling index for scheduled messages: state ASC, deliver_at ASC, created_at ASC
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_pending_scheduled_idx
+CREATE INDEX IF NOT EXISTS outbox_messages_pending_scheduled_idx
     ON outbox.messages (state, deliver_at ASC, created_at ASC)
     WHERE state IN (0, 3) AND deliver_at IS NOT NULL;
 
 -- 2. Archive / cleanup index: age-based purge jobs
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_created_at_idx
+CREATE INDEX IF NOT EXISTS outbox_messages_created_at_idx
     ON outbox.messages (created_at ASC);
 
 -- 3. Correlation tracing index (optional — comment out if not needed)
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_correlation_idx
+CREATE INDEX IF NOT EXISTS outbox_messages_correlation_idx
     ON outbox.messages (correlation_id)
     WHERE correlation_id IS NOT NULL;
 
 -- 4. Dead-letter index: efficiently query failed messages
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_failed_idx
+CREATE INDEX IF NOT EXISTS outbox_messages_failed_idx
     ON outbox.messages (state, created_at ASC)
     WHERE state IN (3, 4);  -- state=3: failed, state=4: dead-lettered
 
--- 5. Idempotency cleanup index: purge old records by processed_at
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_idempotency_purge_idx
-    ON outbox.idempotency (processed_at ASC);
-
--- 6. Stale message reclaim index: partial index for recovering InFlight (state=1) messages
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_reclaim_idx
+-- 5. Stale message reclaim index: partial index for recovering InFlight (state=1) messages
+CREATE INDEX IF NOT EXISTS outbox_messages_reclaim_idx
     ON outbox.messages (state, updated_at ASC)
     WHERE state = 1;
+
+-- 7. Soft-delete retention purge index (used when DeleteOnDispatch = false)
+CREATE INDEX IF NOT EXISTS outbox_messages_dispatched_purge_idx
+    ON outbox.messages (processed_at ASC)
+    WHERE state = 2;
+
+-- 8. Dead-letter queue retention purge index
+CREATE INDEX IF NOT EXISTS outbox_dead_letters_purge_idx
+    ON outbox.messages_dead_letters (dead_lettered_at ASC);
 
 -- =============================================================================
 -- Scheduling edge case — deliver_at with MaxMessageAge:
@@ -251,6 +243,7 @@ CREATE TABLE IF NOT EXISTS outbox.messages (
     processed_at    TIMESTAMPTZ,
     deliver_at      TIMESTAMPTZ,
     retry_count     INT             NOT NULL DEFAULT 0,
+    fencing_token   BIGINT          NOT NULL DEFAULT 0,
     owner_id        UUID,
     error           TEXT,
     PRIMARY KEY (id, created_at)
@@ -400,7 +393,7 @@ $$;
 -- Reclaim Index for In-flight Messages
 -- ==========================================
 -- This index optimizes the ReclaimSql query which scans for messages stuck in state=1.
-CREATE INDEX CONCURRENTLY IF NOT EXISTS outbox_messages_inflight_idx 
+CREATE INDEX IF NOT EXISTS outbox_messages_inflight_idx 
 ON outbox.messages (updated_at ASC) 
 WHERE state = 1;
 

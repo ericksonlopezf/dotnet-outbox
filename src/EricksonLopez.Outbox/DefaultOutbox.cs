@@ -1,16 +1,14 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Buffers;
-using System.Collections.Generic;
-using System.Data.Common;
-using System.Linq;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Diagnostics;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Serialization;
+using Microsoft.Extensions.Options;
 
 namespace EricksonLopez.Outbox;
 
@@ -26,11 +24,14 @@ public sealed class DefaultOutbox : IOutbox
     private readonly IOutboxRepository _repository;
     private readonly IOutboxSerializer _serializer;
     private readonly IOutboxMessageTypeResolver _typeResolver;
-    private readonly Microsoft.Extensions.Options.IOptions<OutboxRuntimeOptions> _options;
+    private readonly IOptions<OutboxRuntimeOptions> _options;
     private readonly OutboxMetrics _metrics;
     private readonly TimeProvider _timeProvider;
 
     private static readonly ReadOnlyMemory<byte> EmptyJsonObjectBytes = "{}"u8.ToArray();
+
+    [ThreadStatic]
+    private static bool t_isSerializing;
 
     [ThreadStatic]
     private static ArrayPoolBufferWriter<byte>? t_payloadBufferWriter;
@@ -50,12 +51,12 @@ public sealed class DefaultOutbox : IOutbox
     /// <param name="options">The configuration options for the outbox runtime.</param>
     /// <param name="metrics">The telemetry metrics tracker.</param>
     /// <param name="timeProvider">The optional time provider for timestamping and deadline calculations.</param>
-    /// <exception cref="ArgumentNullException">Any of the provided arguments is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException">Any of the required dependencies (<paramref name="repository"/>, <paramref name="serializer"/>, <paramref name="typeResolver"/>, <paramref name="options"/>, or <paramref name="metrics"/>) is <see langword="null"/>.</exception>
     public DefaultOutbox(
         IOutboxRepository repository,
         IOutboxSerializer serializer,
         IOutboxMessageTypeResolver typeResolver,
-        Microsoft.Extensions.Options.IOptions<OutboxRuntimeOptions> options,
+        IOptions<OutboxRuntimeOptions> options,
         OutboxMetrics metrics,
         TimeProvider? timeProvider = null)
     {
@@ -66,6 +67,8 @@ public sealed class DefaultOutbox : IOutbox
         _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    internal TimeProvider TimeProvider => _timeProvider;
 
     /// <inheritdoc/>
     public ValueTask StoreAsync<TMessage>(
@@ -103,26 +106,18 @@ public sealed class DefaultOutbox : IOutbox
                 outboxMessages[i] = BuildOutboxMessage(span[i], metadata, deliverAt: null);
             }
 
-            // Slice to the exact length
             var slice = new ReadOnlyMemory<OutboxMessage>(outboxMessages, 0, span.Length);
-            // P0-2 FIX: MUST await before returning — the finally block clears the rented array.
-            // Without await, the array could be returned to the pool and reused by another thread
-            // while InsertBatchAsync is still reading from it (use-after-free race condition).
-            var sw = System.Diagnostics.Stopwatch.GetTimestamp();
+            var sw = Stopwatch.GetTimestamp();
             await _repository.InsertBatchAsync(slice, transaction, cancellationToken);
-            // Stryker disable once all 
             _metrics.RecordStoreDuration(
-                System.Diagnostics.Stopwatch.GetElapsedTime(sw).TotalSeconds,
-                "batch");
+                Stopwatch.GetElapsedTime(sw).TotalSeconds,
+                "batch",
+                _options.Value.IncludeMessageTypeTag);
         }
-        // Stryker disable all 
         finally
         {
-            // Stryker disable all 
             ArrayPool<OutboxMessage>.Shared.Return(outboxMessages, clearArray: true);
-            // Stryker restore all
         }
-        // Stryker restore all
     }
 
 
@@ -137,33 +132,59 @@ public sealed class DefaultOutbox : IOutbox
         ArgumentNullException.ThrowIfNull(transaction);
         var outboxMessage = BuildOutboxMessage(message, metadata, deliverAt);
 
-        // OTel "create" span: links the business transaction to the outbox storage operation.
-        // Starts synchronously before the await so it correctly captures the calling context's trace.
-        // The dispatcher will link its "publish" span back to this message via the stored headers.
-        using var activity = OutboxActivitySource.StartStoreActivity(
-            outboxMessage.MessageType,
-            outboxMessage.Id.ToString(),
-            outboxMessage.CorrelationId);
+        var activity = OutboxActivitySource.Source.HasListeners()
+            ? OutboxActivitySource.StartStoreActivity(
+                outboxMessage.MessageType,
+                outboxMessage.Id.ToString(),
+                outboxMessage.CorrelationId)
+            : null;
 
-        var sw = System.Diagnostics.Stopwatch.GetTimestamp();
-        var task = _repository.InsertAsync(outboxMessage, transaction, cancellationToken);
-        if (!task.IsCompletedSuccessfully)
+        var includeMessageTypeTag = _options.Value.IncludeMessageTypeTag;
+        var sw = Stopwatch.GetTimestamp();
+        ValueTask task;
+        try
         {
-            return AwaitAndRecordAsync(task, sw, outboxMessage.MessageType);
+            task = _repository.InsertAsync(outboxMessage, transaction, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            activity?.Dispose();
+            throw;
         }
 
-        // Stryker disable once all 
+        if (!task.IsCompletedSuccessfully)
+        {
+            return AwaitAndRecordAsync(task, activity, sw, outboxMessage.MessageType, includeMessageTypeTag);
+        }
+
+        activity?.Dispose();
+
         _metrics.RecordStoreDuration(
-            System.Diagnostics.Stopwatch.GetElapsedTime(sw).TotalSeconds,
-            outboxMessage.MessageType);
+            Stopwatch.GetElapsedTime(sw).TotalSeconds,
+            outboxMessage.MessageType,
+            includeMessageTypeTag);
         return task;
 
-        async ValueTask AwaitAndRecordAsync(ValueTask innerTask, long startTicks, string type)
+        async ValueTask AwaitAndRecordAsync(ValueTask innerTask, Activity? act, long startTicks, string type, bool includeTag)
         {
-            await innerTask;
-            _metrics.RecordStoreDuration(
-                System.Diagnostics.Stopwatch.GetElapsedTime(startTicks).TotalSeconds,
-                type);
+            try
+            {
+                await innerTask;
+                _metrics.RecordStoreDuration(
+                    Stopwatch.GetElapsedTime(startTicks).TotalSeconds,
+                    type,
+                    includeTag);
+            }
+            catch (Exception ex)
+            {
+                act?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                throw;
+            }
+            finally
+            {
+                act?.Dispose();
+            }
         }
     }
 
@@ -175,8 +196,14 @@ public sealed class DefaultOutbox : IOutbox
     /// <returns>A fluent builder instance to configure transaction, delay, metadata, and headers.</returns>
     public OutboxMessageBuilder<TMessage> Publish<TMessage>(TMessage message) where TMessage : notnull
     {
-        return new OutboxMessageBuilder<TMessage>(this, message);
+        return new OutboxMessageBuilder<TMessage>(this, message, _timeProvider);
     }
+
+    internal OutboxMessage CreateStagedMessage<TMessage>(
+        TMessage message,
+        OutboxMessageMetadata metadata,
+        DateTimeOffset? deliverAt) where TMessage : notnull =>
+        BuildOutboxMessage(message, metadata, deliverAt);
 
 
     private OutboxMessage BuildOutboxMessage<TMessage>(
@@ -184,34 +211,27 @@ public sealed class DefaultOutbox : IOutbox
         OutboxMessageMetadata metadata,
         DateTimeOffset? deliverAt) where TMessage : notnull
     {
-        // P1-B FIX: Guard against the "deliver_at Dead Zone" — messages whose deliver_at timestamp
-        // exceeds MaxMessageAge will be SILENTLY lost: they are stored successfully, but the
-        // `created_at >= NOW() - MaxMessageAge` guard in FetchPendingAsync excludes them from
-        // polling. They are never dispatched and never moved to the DLQ.
-        //
-        // Rule: deliver_at must be < (now + MaxMessageAge), giving the dispatcher at least a
-        // small window to pick up the message after its scheduled time.
-        // We use a small grace buffer of 1 hour to handle clock skew and polling latency.
+        var now = _timeProvider.GetUtcNow();
         if (deliverAt.HasValue)
         {
             var maxAge = _options.Value.MaxMessageAge;
-            var deadline = _timeProvider.GetUtcNow().Add(maxAge);
+            var grace = maxAge > TimeSpan.FromHours(2)
+                ? TimeSpan.FromHours(1)
+                : TimeSpan.FromTicks(maxAge.Ticks / 10);
+            var deadline = now.Add(maxAge - grace);
 
-            if (deliverAt.Value > deadline)
+            if (deliverAt.Value >= deadline)
             {
-                // Stryker disable all 
                 throw new ArgumentOutOfRangeException(
                     nameof(deliverAt),
                     deliverAt.Value,
                     $"The scheduled deliver_at time ({deliverAt.Value:O}) is at or beyond the MaxMessageAge deadline " +
                     $"({deadline:O}). The message would be stored but silently excluded from polling and never delivered. " +
                     $"To schedule this far ahead, increase OutboxRuntimeOptions.MaxMessageAge (currently {maxAge}).");
-                // Stryker restore all
             }
         }
 
-        // Stryker disable once all 
-        string messageTypeAlias = string.Empty;
+        string messageTypeAlias;
         if (!string.IsNullOrEmpty(metadata.MessageType))
         {
             messageTypeAlias = metadata.MessageType;
@@ -224,157 +244,209 @@ public sealed class DefaultOutbox : IOutbox
         {
             if (_options.Value.ThrowOnUnregisteredType)
             {
-                // FIX-14: Use typed OutboxTypeNotRegisteredException instead of InvalidOperationException.
                 throw new OutboxTypeNotRegisteredException(typeof(TMessage));
-            }
-            else
-            {
-                try
-                {
-                    messageTypeAlias = _typeResolver.GetAlias(typeof(TMessage));
-                }
-                catch (InvalidOperationException)
-                {
-                    // P3-FIX (documentation): typeof(TMessage).Name — deliberate bounded use of
-                    // Type.Name in a non-hot fallback path.
-                    //
-                    // This branch is ONLY reachable when:
-                    //   1. ThrowOnUnregisteredType = false (degraded mode, not production-recommended)
-                    //   2. The type resolver fails to find an alias for TMessage
-                    //
-                    // typeof(T).Name on a JIT-known generic parameter does NOT require dynamic lookup
-                    // IL metadata (no IL2067/IL2057 warnings). The runtime resolves it statically.
-                    // However, it is NOT stable across renames/obfuscation.
-                    //
-                    // Production guidance: keep ThrowOnUnregisteredType = true (default) and annotate
-                    // all message types with [OutboxMessage("stable.alias")] via source generators.
-                    messageTypeAlias = typeof(TMessage).Name;
-                }
-            }
-        }
-
-        // Use Serialize with a ThreadStatic buffer to avoid allocating an intermediate byte[].
-        // t_payloadBuffer is reused across calls on the same thread.
-        //
-        // IMPORTANT — ThreadStatic + async safety:
-        // BuildOutboxMessage() is always called SYNCHRONOUSLY before any await in StoreAsync().
-        // The rented ThreadStatic buffer is used and its results copied (WrittenSpan.ToArray())
-        // within this synchronous scope, so the buffer is fully consumed before any thread switch.
-        // If you ever introduce an `await` inside this method, you MUST switch to a pooled buffer
-        // approach (ArrayPool<byte>.Shared.Rent) to avoid use-after-free on a different thread's buffer.
-        var payloadWriter = t_payloadBufferWriter;
-        if (payloadWriter == null)
-        {
-            t_payloadBufferWriter = payloadWriter = new ArrayPoolBufferWriter<byte>(1024);
-        }
-        else
-        {
-            payloadWriter.Clear();
-        }
-
-        _serializer.Serialize(message, payloadWriter);
-
-        if (payloadWriter.WrittenCount > _options.Value.MaxPayloadSizeInBytes)
-        {
-            // P2-FIX: Use typed OutboxPayloadTooLargeException instead of generic InvalidOperationException.
-            // Callers can now catch this specific exception to implement blob offloading or other strategies.
-            throw new OutboxPayloadTooLargeException(payloadWriter.WrittenCount, _options.Value.MaxPayloadSizeInBytes);
-        }
-
-        // The DB layer requires a byte[] — copy exactly once at the boundary.
-        var payloadBytes = payloadWriter.WrittenSpan.ToArray();
-
-        // Ensure payloadWriter isn't holding onto huge arrays indefinitely.
-        if (payloadWriter.Capacity > 65536)
-        {
-            payloadWriter.Dispose();
-            t_payloadBufferWriter = null;
-        }
-
-        ReadOnlyMemory<byte> headersBytes = EmptyJsonObjectBytes;
-        var baggage = System.Diagnostics.Activity.Current?.Baggage;
-        bool hasBaggage = false;
-        if (baggage != null)
-        {
-            using var enumerator = baggage.GetEnumerator();
-            hasBaggage = enumerator.MoveNext();
-        }
-
-        if (!metadata.Entries.IsEmpty || hasBaggage)
-        {
-            var headerWriter = t_headerBufferWriter;
-            if (headerWriter == null)
-            {
-                t_headerBufferWriter = headerWriter = new ArrayPoolBufferWriter<byte>(256);
-            }
-            else
-            {
-                headerWriter.Clear();
             }
 
             try
             {
-                var jsonWriter = t_headersJsonWriter;
-                if (jsonWriter == null)
-                {
-                    t_headersJsonWriter = jsonWriter = new Utf8JsonWriter(headerWriter);
-                }
-                jsonWriter.Reset(headerWriter);
-                jsonWriter.WriteStartObject();
+                messageTypeAlias = _typeResolver.GetAlias(typeof(TMessage));
+            }
+            catch (InvalidOperationException)
+            {
+                messageTypeAlias = typeof(TMessage).Name;
+            }
+        }
 
-                var entriesSpan = metadata.Entries.Span;
-                for (int i = 0; i < entriesSpan.Length; i++)
+        bool isReentrant = t_isSerializing;
+        if (!isReentrant)
+        {
+            t_isSerializing = true;
+        }
+
+        byte[] payloadBytes;
+        ReadOnlyMemory<byte> headersBytes = EmptyJsonObjectBytes;
+        string? resolvedCompanyId;
+        string? resolvedTenantId;
+
+        try
+        {
+            var payloadWriter = isReentrant
+                ? new ArrayPoolBufferWriter<byte>(1024)
+                : (t_payloadBufferWriter ??= new ArrayPoolBufferWriter<byte>(1024));
+
+            if (!isReentrant)
+            {
+                payloadWriter.Clear();
+            }
+
+            try
+            {
+                _serializer.Serialize(message, payloadWriter);
+
+                if (payloadWriter.WrittenCount > _options.Value.MaxPayloadSizeInBytes)
                 {
-                    var entry = entriesSpan[i];
-                    jsonWriter.WriteString(entry.Key, entry.Value);
+                    throw new OutboxPayloadTooLargeException(payloadWriter.WrittenCount, _options.Value.MaxPayloadSizeInBytes);
                 }
 
-                if (hasBaggage)
+                payloadBytes = payloadWriter.WrittenSpan.ToArray();
+            }
+            finally
+            {
+                if (isReentrant)
                 {
-                    foreach (var b in baggage!)
+                    payloadWriter.Dispose();
+                }
+                else if (payloadWriter.Capacity > 65536)
+                {
+                    payloadWriter.Dispose();
+                    t_payloadBufferWriter = null;
+                }
+            }
+
+            var currentActivity = Activity.Current;
+            var baggage = currentActivity?.Baggage;
+            string? traceParent = currentActivity?.Id;
+            string? traceState = currentActivity?.TraceStateString;
+            bool hasTrace = !string.IsNullOrEmpty(traceParent);
+
+            bool hasBaggage = false;
+            if (baggage != null)
+            {
+                using var enumerator = baggage.GetEnumerator();
+                hasBaggage = enumerator.MoveNext();
+            }
+
+            resolvedCompanyId = metadata.CompanyId
+                ?? metadata.GetValue("x-company-id")
+                ?? metadata.GetValue("company-id")
+                ?? metadata.GetValue("companyid")
+                ?? metadata.GetValue("app.current_company_id");
+
+            resolvedTenantId = metadata.TenantId
+                ?? metadata.GetValue("x-tenant-id")
+                ?? metadata.GetValue("tenant-id")
+                ?? resolvedCompanyId;
+
+            bool hasExplicitTenantHeader = !string.IsNullOrWhiteSpace(metadata.TenantId)
+                && metadata.GetValue("x-tenant-id") is null
+                && metadata.GetValue("tenant-id") is null;
+            bool hasExplicitCompanyHeader = !string.IsNullOrWhiteSpace(metadata.CompanyId)
+                && metadata.GetValue("x-company-id") is null
+                && metadata.GetValue("company-id") is null;
+
+            if (!metadata.Entries.IsEmpty || hasBaggage || hasTrace || hasExplicitTenantHeader || hasExplicitCompanyHeader)
+            {
+                var headerWriter = isReentrant
+                    ? new ArrayPoolBufferWriter<byte>(256)
+                    : (t_headerBufferWriter ??= new ArrayPoolBufferWriter<byte>(256));
+
+                if (!isReentrant)
+                {
+                    headerWriter.Clear();
+                }
+
+                Utf8JsonWriter? reentrantJsonWriter = null;
+                try
+                {
+                    Utf8JsonWriter jsonWriter;
+                    if (isReentrant)
                     {
-                        if (b.Value != null)
+                        reentrantJsonWriter = jsonWriter = new Utf8JsonWriter(headerWriter);
+                    }
+                    else
+                    {
+                        jsonWriter = t_headersJsonWriter ??= new Utf8JsonWriter(headerWriter);
+                        jsonWriter.Reset(headerWriter);
+                    }
+
+                    jsonWriter.WriteStartObject();
+
+                    var entriesSpan = metadata.Entries.Span;
+                    for (int i = 0; i < entriesSpan.Length; i++)
+                    {
+                        var entry = entriesSpan[i];
+                        jsonWriter.WriteString(entry.Key, entry.Value);
+                    }
+
+                    if (hasExplicitTenantHeader)
+                    {
+                        jsonWriter.WriteString("x-tenant-id", metadata.TenantId);
+                    }
+
+                    if (hasExplicitCompanyHeader)
+                    {
+                        jsonWriter.WriteString("x-company-id", metadata.CompanyId);
+                    }
+
+                    if (hasTrace)
+                    {
+                        if (metadata.GetValue("traceparent") == null)
                         {
-                            // To avoid duplicates if user manually added baggage to metadata
-                            if (metadata.GetValue(b.Key) == null)
+                            jsonWriter.WriteString("traceparent", traceParent);
+                        }
+
+                        if (!string.IsNullOrEmpty(traceState) && metadata.GetValue("tracestate") == null)
+                        {
+                            jsonWriter.WriteString("tracestate", traceState);
+                        }
+                    }
+
+                    if (hasBaggage)
+                    {
+                        foreach (var b in baggage!)
+                        {
+                            if (b.Value != null && metadata.GetValue(b.Key) == null)
                             {
                                 jsonWriter.WriteString(b.Key, b.Value);
                             }
                         }
                     }
+
+                    jsonWriter.WriteEndObject();
+                    jsonWriter.Flush();
+
+                    headersBytes = headerWriter.WrittenSpan.ToArray();
+                    if (headersBytes.Length > _options.Value.MaxHeaderSizeInBytes)
+                    {
+                        throw new OutboxHeadersTooLargeException(headersBytes.Length, _options.Value.MaxHeaderSizeInBytes);
+                    }
                 }
-
-                jsonWriter.WriteEndObject();
-                jsonWriter.Flush();
-
-                headersBytes = headerWriter.WrittenSpan.ToArray(); // exactly sized copy
-                if (headersBytes.Length > _options.Value.MaxHeaderSizeInBytes)
+                catch
                 {
-                    // P2-FIX: Use typed OutboxHeadersTooLargeException instead of generic InvalidOperationException.
-                    throw new OutboxHeadersTooLargeException(headersBytes.Length, _options.Value.MaxHeaderSizeInBytes);
+                    if (!isReentrant)
+                    {
+                        t_headersJsonWriter = null;
+                        headerWriter.Dispose();
+                        t_headerBufferWriter = null;
+                    }
+
+                    throw;
+                }
+                finally
+                {
+                    if (isReentrant)
+                    {
+                        reentrantJsonWriter?.Dispose();
+                        headerWriter.Dispose();
+                    }
+                    else if (t_headerBufferWriter != null && headerWriter.Capacity > 65536)
+                    {
+                        t_headersJsonWriter = null;
+                        headerWriter.Dispose();
+                        t_headerBufferWriter = null;
+                    }
                 }
             }
-            catch
+        }
+        finally
+        {
+            if (!isReentrant)
             {
-                t_headersJsonWriter = null;
-                // Stryker disable once all 
-                headerWriter.Dispose();
-                t_headerBufferWriter = null;
-                throw;
-            }
-            finally
-            {
-                // Stryker disable once all 
-                // We keep the buffer alive for the thread, so we don't dispose it.
-                // It will be cleared on the next usage via Clear().
+                t_isSerializing = false;
             }
         }
 
-#if NET9_0_OR_GREATER
-        var id = Guid.CreateVersion7();
-#else
-        var id = Guid.NewGuid();
-#endif
+        var id = Guid.CreateVersion7(now);
 
         return new OutboxMessage(
             Id: id,
@@ -383,13 +455,16 @@ public sealed class DefaultOutbox : IOutbox
             CorrelationId: metadata.CorrelationId,
             CausationId: metadata.CausationId,
             Headers: headersBytes,
-            CreatedAt: DateTimeOffset.UtcNow,
+            CreatedAt: now,
             ProcessedAt: null,
             DeliverAt: deliverAt,
             Status: OutboxMessageStatus.Pending,
             RetryCount: 0,
-            Error: null
-        );
+            Error: null)
+        {
+            TenantId = resolvedTenantId,
+            CompanyId = resolvedCompanyId
+        };
     }
 }
 

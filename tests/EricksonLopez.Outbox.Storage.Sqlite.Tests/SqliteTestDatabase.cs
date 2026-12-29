@@ -24,6 +24,7 @@ public static class SqliteTestDatabase
                 deliver_at TEXT,
                 state INTEGER NOT NULL,
                 retry_count INTEGER NOT NULL DEFAULT 0,
+                fencing_token INTEGER NOT NULL DEFAULT 0,
                 owner_id TEXT,
                 error TEXT
             );
@@ -43,16 +44,8 @@ public static class SqliteTestDatabase
                 last_error TEXT
             );
 
-            CREATE TABLE IF NOT EXISTS messages_idempotency (
-                message_id TEXT NOT NULL,
-                consumer_id TEXT NOT NULL,
-                processed_at TEXT NOT NULL,
-                PRIMARY KEY (message_id, consumer_id)
-            );
-
             DELETE FROM messages;
             DELETE FROM messages_dead_letters;
-            DELETE FROM messages_idempotency;
         ";
 
         connection.Execute(schema);

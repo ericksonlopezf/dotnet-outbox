@@ -29,11 +29,6 @@ namespace EricksonLopez.Outbox.Tests.Delivery;
 public partial class OutboxChannelTests
 {
 
-    /// <summary>
-    /// Completes the channel writer via reflection so ProcessMessagesAsync exits naturally
-    /// instead of waiting for a CancellationToken timeout. This makes tests deterministic
-    /// and avoids timing flakiness under parallel test execution.
-    /// </summary>
     private static Microsoft.Extensions.DependencyInjection.IServiceScopeFactory FakeScopeFactory(IServiceProvider provider)
     {
         var scope = Substitute.For<Microsoft.Extensions.DependencyInjection.IServiceScope>();
@@ -226,18 +221,44 @@ public partial class OutboxChannelTests
     }
 
     [Fact]
+    public void ParseHeadersFast_WhenScalarNumberBooleanAndNullPresent_PopulatesScalarsAndSkipsNull()
+    {
+        var span = System.Text.Encoding.UTF8.GetBytes("{\"str\":\"v\",\"num\":42,\"flagT\":true,\"flagF\":false,\"nil\":null}");
+        var dict = new Dictionary<string, string>();
+        OutboxChannel.ParseHeadersFast(span, dict);
+
+        dict.Should().HaveCount(4);
+        dict["str"].Should().Be("v");
+        dict["num"].Should().Be("42");
+        dict["flagT"].Should().Be("true");
+        dict["flagF"].Should().Be("false");
+        dict.ContainsKey("nil").Should().BeFalse();
+    }
+
+    [Fact]
     public async Task FillBatchFast_WhenTicksElapsedIs50ms_BreaksLoop()
     {
-        var channel = CreateTestChannel(Substitute.For<IBrokerPublisher>(), Substitute.For<IOutboxRepository>());
+        var fakeTime = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var channel = new OutboxChannel(
+            NullLogger<OutboxChannel>.Instance,
+            Substitute.For<IBrokerPublisher>(),
+            Options.Create(new OutboxDispatcherOptions { ChannelCapacity = 10, BatchSize = 10 }),
+            Options.Create(new OutboxRuntimeOptions()),
+            new OutboxMetrics(),
+            FakeScopeFactory(new ServiceCollection().BuildServiceProvider()),
+            FakeErrorSanitizer(),
+            fakeTime);
         var msg1 = new OutboxMessage(Guid.NewGuid(), "Type", ReadOnlyMemory<byte>.Empty, null, null, ReadOnlyMemory<byte>.Empty, DateTimeOffset.UtcNow, null, null, OutboxMessageStatus.Pending, 0, null);
         var msg2 = new OutboxMessage(Guid.NewGuid(), "Type", ReadOnlyMemory<byte>.Empty, null, null, ReadOnlyMemory<byte>.Empty, DateTimeOffset.UtcNow, null, null, OutboxMessageStatus.Pending, 0, null);
 
         await channel.WriteAsync(msg1, CancellationToken.None);
         await channel.WriteAsync(msg2, CancellationToken.None);
 
+        var startTimestamp = fakeTime.GetTimestamp();
+        fakeTime.Advance(TimeSpan.FromMilliseconds(50));
+
         var batch = new List<OutboxMessage>();
-        // startTicks simulates exactly 50ms elapsed
-        channel.FillBatchFast(batch, Environment.TickCount64 - 50);
+        channel.FillBatchFast(batch, startTimestamp);
 
         batch.Should().HaveCount(1);
     }

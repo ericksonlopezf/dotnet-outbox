@@ -12,14 +12,14 @@ A clear and concise description of what the bug is.
 
 ## Affected Package(s)
 
-- [ ] `EricksonLopez.Outbox` / `EricksonLopez.Outbox.Abstractions`
-- [ ] `EricksonLopez.Inbox` / `EricksonLopez.Inbox.Abstractions` / `EricksonLopez.Outbox.Inbox`
-- [ ] `EricksonLopez.Outbox.Events` / `EricksonLopez.Outbox.Inbox.Events`
-- [ ] `EricksonLopez.Outbox.Inbox.AspNetCore`
-- [ ] `EricksonLopez.Outbox.EntityFrameworkCore`
-- [ ] Storage Providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `MongoDb`)
+- [ ] `EricksonLopez.Outbox` / `EricksonLopez.Outbox.Abstractions` / `EricksonLopez.Outbox.Testing`
+- [ ] `EricksonLopez.Inbox` / `EricksonLopez.Inbox.Abstractions`
+- [ ] `EricksonLopez.Outbox.Events` / `EricksonLopez.Inbox.Events`
+- [ ] `EricksonLopez.Inbox.AspNetCore`
+- [ ] `EricksonLopez.Outbox.EntityFrameworkCore` / `EricksonLopez.Inbox.EntityFrameworkCore`
+- [ ] Outbox & Inbox Storage Providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `MongoDb`)
 - [ ] Broker Publishers (`RabbitMQ`, `Kafka`, `AzureServiceBus`, `AzureEventHubs`, `AwsSqs`, `GooglePubSub`, `Nats`, `RedisStreams`)
-- [ ] Framework Integrations (`MassTransit`, `Mediator`, `MediatR`, `NServiceBus`, `Rebus`, `Brighter`, `Dapr`, `Aspire`)
+- [ ] Framework Integrations & Telemetry (`MassTransit`, `Mediator`, `MediatR`, `NServiceBus`, `Rebus`, `Brighter`, `Dapr`, `Aspire`, `OpenTelemetry`)
 - [ ] Serializers (`Serialization.MessagePack`, `Serialization.Protobuf`)
 - [ ] Tooling (`SourceGenerators`, `Analyzers`)
 - [ ] Benchmarks / Sample (`Sample.OrderService`) / Tests
@@ -42,7 +42,7 @@ A clear and concise description of what actually happened.
 
 - **OS**: [e.g. Windows 11, macOS 15, Ubuntu 24.04]
 - **Package Version**: [e.g. 1.0.0]
-- **Target Framework**: [e.g. net8.0, net9.0, net10.0]
+- **Target Framework**: [net10.0]
 - **NativeAOT**: [Yes / No / Not applicable]
 - **Database**: [e.g. PostgreSQL 16]
 - **Broker**: [e.g. RabbitMQ 3.13]

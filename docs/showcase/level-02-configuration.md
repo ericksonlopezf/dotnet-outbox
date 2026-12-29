@@ -231,53 +231,65 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 // 1. Register NpgsqlDataSource (connection pool)
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 
-// 2. Register raw ADO.NET repositories
-builder.Services.AddScoped<IOutboxRepository, PostgreSqlOutboxRepository>();
-builder.Services.AddScoped<IDeadLetterRepository, PostgreSqlDeadLetterRepository>();
-builder.Services.AddScoped<IIdempotencyRepository, PostgreSqlIdempotencyRepository>();
-
-// 3. Register Outbox core + dispatcher
+// 2. Register Outbox + Inbox PostgreSQL providers via dual-family packages
 builder.Services.AddOutbox(options =>
 {
     options.UseSerializer(new NativeAotJsonSerializer(MyJsonContext.Default));
     options.UseGeneratedTypes();
     options.UseBroker(sp => new ConsoleBrokerPublisher());
 });
+builder.Services.AddPostgreSqlOutbox();
 builder.Services.AddOutboxDispatcher();
+
+// Register standalone Inbox family services (EricksonLopez.Inbox + EricksonLopez.Inbox.PostgreSql)
+builder.Services.AddInbox(inbox =>
+{
+    inbox.RetentionPeriod = TimeSpan.FromDays(7);
+    inbox.CleanupInterval = TimeSpan.FromHours(1);
+    inbox.EnableAutomaticCleanup = true;
+    inbox.ClaimLeaseDuration = TimeSpan.FromMinutes(5);
+});
+builder.Services.AddPostgreSqlInbox();
 ```
 
 ### Available Storage Providers
 
 | Package | Database | ADO.NET Driver |
 |---|---|---|
-| `EricksonLopez.Outbox.Storage.PostgreSql` | PostgreSQL | `Npgsql` (requires `NpgsqlDataSource`) |
-| `EricksonLopez.Outbox.Storage.SqlServer` | SQL Server | `Microsoft.Data.SqlClient` |
-| `EricksonLopez.Outbox.Storage.MySql` | MySQL 8.0+ | `MySqlConnector` |
-| `EricksonLopez.Outbox.Storage.Oracle` | Oracle 12c+ | `Oracle.ManagedDataAccess.Core` |
-| `EricksonLopez.Outbox.Storage.Sqlite` | SQLite | `Microsoft.Data.Sqlite` (single instance only) |
+| `EricksonLopez.Outbox.Storage.PostgreSql` / `EricksonLopez.Inbox.PostgreSql` | PostgreSQL | `Npgsql` (requires `NpgsqlDataSource`) |
+| `EricksonLopez.Outbox.Storage.SqlServer` / `EricksonLopez.Inbox.SqlServer` | SQL Server | `Microsoft.Data.SqlClient` |
+| `EricksonLopez.Outbox.Storage.MySql` / `EricksonLopez.Inbox.MySql` | MySQL 8.0+ | `MySqlConnector` |
+| `EricksonLopez.Outbox.Storage.MariaDb` / `EricksonLopez.Inbox.MariaDb` | MariaDB 10.6+ | `MySqlConnector` |
+| `EricksonLopez.Outbox.Storage.Oracle` / `EricksonLopez.Inbox.Oracle` | Oracle 12c+ | `Oracle.ManagedDataAccess.Core` |
+| `EricksonLopez.Outbox.Storage.Sqlite` / `EricksonLopez.Inbox.Sqlite` | SQLite | `Microsoft.Data.Sqlite` (single instance only) |
 
 ---
 
-## 5. Inbox Configuration
+## 5. Inbox Configuration (`EricksonLopez.Inbox`)
 
-Register the Inbox for idempotent message consumption:
+Register the dual-family Inbox (`EricksonLopez.Inbox`) for two-phase idempotent message consumption:
 
 ```csharp
-builder.Services.AddOutboxInbox(options =>
+using EricksonLopez.Inbox;
+using EricksonLopez.Inbox.Hosting;
+
+builder.Services.AddInbox(options =>
 {
-    options.RetentionPeriod = TimeSpan.FromDays(7);            // How long processed records are kept (default: 7 days)
-    options.DuplicateDetectionWindow = TimeSpan.FromHours(24); // Deduplication window (default: 24 hours)
-    options.CleanupInterval = TimeSpan.FromHours(1);           // Background cleanup frequency (default: 1 hour)
+    options.RetentionPeriod = TimeSpan.FromDays(7);        // Completed record retention (default: 7 days)
+    options.CleanupInterval = TimeSpan.FromHours(1);       // Background purge frequency (default: 1 hour)
+    options.EnableAutomaticCleanup = true;                 // Starts InboxCleanupBackgroundService (default: true)
+    options.ClaimLeaseDuration = TimeSpan.FromMinutes(5);  // Crash-recovery lease for InProgress claims (default: 5 min)
 });
 ```
 
-### `OutboxInboxOptions` Reference
+### `InboxOptions` Reference
 
 | Property | Default | Description |
 |---|---|---|
-| `RetentionPeriod` | `7 days` | How long idempotency records are retained before being purged. |
-| `DuplicateDetectionWindow` | `24 hours` | Window within which duplicate messages are detected. |
-| `CleanupInterval` | `1 hour` | Interval between `InboxCleanupService` background runs. |
+| `RetentionPeriod` | `7 days` | How long completed inbox entries are retained before `InboxCleanupBackgroundService` purges them. |
+| `CleanupInterval` | `1 hour` | Interval between automatic background retention cleanup sweeps. |
+| `EnableAutomaticCleanup` | `true` | Controls whether `InboxCleanupBackgroundService` runs automatically. |
+| `ClaimLeaseDuration` | `5 minutes` | Maximum lease window for an `InProgress` claim before another worker can reclaim a crashed consumer's entry. |
 
 ---
 

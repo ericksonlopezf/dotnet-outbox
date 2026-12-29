@@ -8,11 +8,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Sample.OrderService.Infrastructure.Customization;
 
-/// <summary>
-/// Showcase Typed Publisher
-/// Demonstrates how an <see cref="ITypedBrokerPublisher"/> handles fully deserialized messages.
-/// Instead of raw bytes, the broker receives the strongly typed <see cref="MessageEnvelope{T}"/>.
-/// </summary>
 public sealed class TypedBrokerPublisher : ITypedBrokerPublisher
 {
     private readonly ILogger<TypedBrokerPublisher> _logger;
@@ -22,7 +17,6 @@ public sealed class TypedBrokerPublisher : ITypedBrokerPublisher
         _logger = logger;
     }
 
-    /// <inheritdoc/>
     public ValueTask<DispatchResult> PublishAsync<T>(
         MessageEnvelope<T> message,
         DispatchContext context) where T : notnull
@@ -42,7 +36,6 @@ public sealed class TypedBrokerPublisher : ITypedBrokerPublisher
         return ValueTask.FromResult(DispatchResult.Ok());
     }
 
-    /// <inheritdoc/>
     public ValueTask<IReadOnlyList<DispatchResult>> PublishBatchAsync<T>(
         IReadOnlyList<MessageEnvelope<T>> messages,
         DispatchContext context) where T : notnull
@@ -58,7 +51,6 @@ public sealed class TypedBrokerPublisher : ITypedBrokerPublisher
         return ValueTask.FromResult<IReadOnlyList<DispatchResult>>(results);
     }
 
-    /// <inheritdoc/>
     public ValueTask<DispatchResult> PublishRawAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

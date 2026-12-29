@@ -14,10 +14,6 @@ using Xunit;
 #pragma warning disable CA2012
 namespace EricksonLopez.Outbox.Tests.Delivery;
 
-/// <summary>
-/// Unit tests for <see cref="OutboxMessageBuilder{TMessage}"/>.
-/// Verifies fluent API, header capture, and fast-path optimization.
-/// </summary>
 public sealed class OutboxMessageBuilderTests
 {
     [Fact]
@@ -674,6 +670,42 @@ public sealed class OutboxMessageBuilderTests
             pool.Return(rentedBack, clearArray: true);
             builder.Dispose();
         }
+    }
+
+    [Fact]
+    public void WithHeader_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var store = Substitute.For<IOutbox>();
+        var builder = new OutboxMessageBuilder<TestEvent>(store, new TestEvent(Guid.NewGuid()));
+        builder.Dispose();
+
+        Action act = () => builder.WithHeader("k", "v");
+        act.Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task PublishExtension_OnIOutboxBackedByDefaultOutbox_UsesInjectedTimeProvider()
+    {
+        var fixedNow = new DateTimeOffset(2030, 6, 15, 10, 0, 0, TimeSpan.Zero);
+        var fakeTime = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(fixedNow);
+        var repo = Substitute.For<EricksonLopez.Outbox.Persistence.IOutboxRepository>();
+        var serializer = Substitute.For<EricksonLopez.Outbox.Serialization.IOutboxSerializer>();
+        var resolver = new EricksonLopez.Outbox.Serialization.InMemoryMessageTypeResolver(new[] { ("test.event.v1", typeof(TestEvent)) });
+        var opts = Microsoft.Extensions.Options.Options.Create(new OutboxRuntimeOptions());
+        using var metrics = new EricksonLopez.Outbox.Diagnostics.OutboxMetrics();
+
+        IOutbox outbox = new DefaultOutbox(repo, serializer, resolver, opts, metrics, fakeTime);
+        var tx = Substitute.For<EricksonLopez.Outbox.Persistence.IOutboxTransactionContext>();
+
+        await outbox.Publish(new TestEvent(Guid.NewGuid()))
+            .WithDelay(TimeSpan.FromMinutes(15))
+            .WithTransaction(tx)
+            .StoreAsync();
+
+        await repo.Received(1).InsertAsync(
+            Arg.Is<OutboxMessage>(m => m.DeliverAt == fixedNow.AddMinutes(15)),
+            tx,
+            Arg.Any<CancellationToken>());
     }
 }
 

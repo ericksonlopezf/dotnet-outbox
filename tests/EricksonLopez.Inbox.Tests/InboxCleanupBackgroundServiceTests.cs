@@ -133,7 +133,7 @@ public sealed class InboxCleanupBackgroundServiceTests
                 var c = Interlocked.Increment(ref purgeCalls);
                 if (c == 1) purge1Tcs.TrySetResult(true);
                 if (c == 2) purge2Tcs.TrySetResult(true);
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(1);
             });
 
         var startedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

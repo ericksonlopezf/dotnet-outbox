@@ -22,19 +22,6 @@ using Xunit;
 
 namespace EricksonLopez.Outbox.IntegrationTests;
 
-/// <summary>
-/// Verifies that the Outbox dispatcher can recover from severe infrastructure failures.
-/// These tests ensure the At-Least-Once delivery guarantee holds under chaos conditions.
-/// </summary>
-/// <remarks>
-/// Chaos scenarios covered:
-/// <list type="bullet">
-///   <item>Database connection drop and restore</item>
-///   <item>High network latency on DB connection (latency toxic)</item>
-///   <item>Bandwidth throttling on DB connection (bandwidth toxic)</item>
-///   <item>Broker (publisher) transient failure and recovery</item>
-/// </list>
-/// </remarks>
 #pragma warning disable CA1001
 [Trait("Category", "Integration")]
 public class DispatcherChaosTests : IAsyncLifetime
@@ -122,10 +109,8 @@ public class DispatcherChaosTests : IAsyncLifetime
         if (_network != null) await _network.DeleteAsync();
     }
 
-    // ─────────────────────────────────────────────────────────────────────
     // Scenario 1: Database connection drop and restore
     // Verifies: At-Least-Once guarantee survives complete DB unavailability.
-    // ─────────────────────────────────────────────────────────────────────
     [Fact]
     public async Task Poller_Recovers_After_Transient_Database_Drop()
     {
@@ -160,11 +145,9 @@ public class DispatcherChaosTests : IAsyncLifetime
         Assert.NotEmpty(fakeBroker.PublishedMessages);
     }
 
-    // ─────────────────────────────────────────────────────────────────────
     // Scenario 2: High network latency on DB (latency toxic)
     // Verifies: Fully-async poller handles 500ms DB latency without deadlock
     // or message loss.
-    // ─────────────────────────────────────────────────────────────────────
     [Fact]
     public async Task Poller_Delivers_Messages_Under_High_DB_Latency()
     {
@@ -199,10 +182,8 @@ public class DispatcherChaosTests : IAsyncLifetime
         Assert.NotEmpty(fakeBroker.PublishedMessages);
     }
 
-    // ─────────────────────────────────────────────────────────────────────
     // Scenario 3: Bandwidth throttling (bandwidth toxic, 10 KB/s)
     // Verifies: All 3 pre-written messages are dispatched despite bandwidth cap.
-    // ─────────────────────────────────────────────────────────────────────
     [Fact]
     public async Task Poller_Delivers_All_Messages_Under_Bandwidth_Cap()
     {
@@ -236,11 +217,9 @@ public class DispatcherChaosTests : IAsyncLifetime
         Assert.Equal(3, fakeBroker.PublishedMessages.Count);
     }
 
-    // ─────────────────────────────────────────────────────────────────────
     // Scenario 4: Broker transient failure → retry → eventual delivery
     // Verifies: RetryDispatcherInterceptor retries correctly, message is not
     // dead-lettered prematurely, and delivery succeeds after broker recovers.
-    // ─────────────────────────────────────────────────────────────────────
     [Fact]
     public async Task Dispatcher_Retries_And_Delivers_After_Broker_Recovery()
     {
@@ -279,11 +258,9 @@ public class DispatcherChaosTests : IAsyncLifetime
             $"Expected ≥2 broker failures before success, got {broker.FailureCount}");
     }
 
-    // ─────────────────────────────────────────────────────────────────────
     // Scenario 5: Persistent Intermittent Database Drops
     // Verifies: The poller does not leak memory or crash when the database
     // drops and reconnects constantly in a tight loop.
-    // ─────────────────────────────────────────────────────────────────────
     [Fact]
     public async Task Poller_Survives_Persistent_Intermittent_Drops()
     {
@@ -318,10 +295,6 @@ public class DispatcherChaosTests : IAsyncLifetime
         await hostedService.StopAsync(CancellationToken.None);
         Assert.True(fakeBroker.PublishedMessages.Count >= 2);
     }
-
-    // ─────────────────────────────────────────────────────────────────────
-    // Helpers
-    // ─────────────────────────────────────────────────────────────────────
 
     private ServiceProvider BuildServiceProvider(
         IBrokerPublisher broker,
@@ -397,6 +370,7 @@ public class DispatcherChaosTests : IAsyncLifetime
                 processed_at    TIMESTAMPTZ,
                 deliver_at      TIMESTAMPTZ,
                 retry_count     INT             NOT NULL DEFAULT 0,
+                fencing_token   BIGINT          NOT NULL DEFAULT 0,
                 owner_id        UUID,
                 error           TEXT,
                 PRIMARY KEY (id, created_at)
@@ -442,10 +416,6 @@ public class DispatcherChaosTests : IAsyncLifetime
         await cmd.ExecuteNonQueryAsync();
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Test doubles
-    // ─────────────────────────────────────────────────────────────────────
-
     private sealed class FakeBroker : IBrokerPublisher
     {
         public ConcurrentBag<OutboxMessage> PublishedMessages { get; } = new();
@@ -460,10 +430,6 @@ public class DispatcherChaosTests : IAsyncLifetime
         }
     }
 
-    /// <summary>
-    /// Broker that returns <see cref="DispatchResult.FailAndRetry(Exception)"/> for the first
-    /// N calls, then succeeds — exercises the retry interceptor.
-    /// </summary>
     private sealed class FlakyBroker : IBrokerPublisher
     {
         private readonly int _failCount;

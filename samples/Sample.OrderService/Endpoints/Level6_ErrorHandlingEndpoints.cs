@@ -16,16 +16,10 @@ using Sample.OrderService.Infrastructure.Customization;
 #pragma warning disable CA1861
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 6 — Error Handling
-/// Demonstrates DispatchResult, RetryPolicy (Fixed and Exponential), CircuitBreakerState,
-/// and the system's behavior when facing transient and permanent failures.
-/// </summary>
 public static class Level6_ErrorHandlingEndpoints
 {
     public static void MapLevel6ErrorHandling(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 6a: DispatchResult Information ───────────────────
         // Returns the table of valid DispatchResult states.
         // In real code, the publisher (ConsoleBrokerPublisher) returns DispatchResult.Ok().
         // Here we explain all 3 possible states.
@@ -60,7 +54,6 @@ public static class Level6_ErrorHandlingEndpoints
         .WithSummary("Level 6a - DispatchResult: states and factory methods")
         .WithTags("Level 6 — Error Handling");
 
-        // ─── Endpoint 6b: Retry Policies ─────────────────────────────────────
         // RetryPolicy is the base class (abstract record) for retry policies
         // at the BROKER PUBLICATION level (not the outbox dispatcher).
         // Configures how many attempts the RetryDispatcherInterceptor makes on failures.
@@ -190,7 +183,6 @@ services.AddOutbox(options =>
         .WithSummary("Level 6b - RetryPolicy: Default, FixedDelay, ExponentialBackoff, JitterRetryPolicy")
         .WithTags("Level 6 — Error Handling");
 
-        // ─── Endpoint 6c: CircuitBreakerState ────────────────────────────────
         // CircuitBreakerState is a lightweight thread-safe state machine.
         // Prevents saturating a down broker by continuously sending messages.
         // Integrates with UseBroker() to automatically wrap the publisher.
@@ -256,7 +248,6 @@ services.AddOutbox(options =>
         .WithSummary("Level 6c - CircuitBreakerState: Closed/Open/HalfOpen")
         .WithTags("Level 6 — Error Handling");
 
-        // ─── Endpoint 6d: OutboxMessageStatus — lifecycle states ────
         // OutboxMessageStatus is the enum reflecting the message state in the DB.
         // Knowing the states is fundamental to understanding the dispatcher's behavior.
         app.MapGet("/api/level6/message-status", () =>
@@ -275,14 +266,13 @@ services.AddOutbox(options =>
             return Results.Ok(new
             {
                 description = "Lifecycle of an OutboxMessage. Each state corresponds to a value in the 'state' column of the outbox table.",
-                note = "The value 2 (Reserved) is intentionally unassigned. Dispatched messages are DELETED by default (DeleteOnDispatch=true).",
+                note = "The value 2 (Dispatched) is used when soft-delete mode (DeleteOnDispatch=false) is enabled. Dispatched messages are DELETED immediately by default (DeleteOnDispatch=true).",
                 stateMachine
             });
         })
         .WithSummary("Level 6d - OutboxMessageStatus: message state machine")
         .WithTags("Level 6 — Error Handling");
 
-        // ─── Endpoint 6e: Outbox Exceptions Validation ───────────────────────
         // Demonstrates the OutboxPayloadTooLargeException which is thrown during
         // StoreAsync if the payload exceeds MaxPayloadSizeInBytes.
         app.MapPost("/api/level6/payload-too-large", async (
@@ -419,7 +409,6 @@ services.AddOutbox(options =>
         .WithSummary("Level 6f - DispatchResult: complete factory method reference including FailFatal(Guid, int, string)")
         .WithTags("Level 6 — Error Handling");
 
-        // ─── Endpoint 6g: IRetryPolicy — custom retry policy implementation ──
         // IRetryPolicy is the extensibility contract for retry behavior.
         // The library ships 4 concrete policies (RetryPolicy.Default, FixedDelayRetryPolicy,
         // ExponentialBackoffRetryPolicy, JitterRetryPolicy — all covered in 6b).

@@ -93,7 +93,7 @@ public sealed class KafkaBrokerPublisher : IBrokerPublisher
 
     public async ValueTask<DispatchResult> PublishRawAsync(
         OutboxMessage message,
-        MessageMetadata metadata,
+        OutboxMessageMetadata metadata,
         DispatchContext context)
     {
         // The dispatcher has already set messaging.system = "kafka" before calling this.
@@ -102,6 +102,9 @@ public sealed class KafkaBrokerPublisher : IBrokerPublisher
     }
 }
 ```
+
+> [!NOTE]
+> For distributed W3C TraceContext (`traceparent` / `tracestate`) header propagation across Outbox publish/consume boundaries and .NET Aspire `HealthCheck` + resource wiring, see `EricksonLopez.Outbox.OpenTelemetry` (`OutboxW3CTracePropagator`) and `EricksonLopez.Outbox.Aspire` (`OutboxAspireExtensions.AddOutbox`), both demonstrated in `Levels/Level13_DiagnosticsAndOpenTelemetry.cs`.
 
 | Broker | `BrokerSystemName` value |
 |---|---|
@@ -132,6 +135,10 @@ Broker exceptions can contain sensitive data in their stack traces:
 ```csharp
 using EricksonLopez.Outbox.Diagnostics;
 
+// Register as Singleton before AddOutbox():
+builder.Services.AddSingleton<IErrorSanitizer, CustomErrorSanitizer>();
+builder.Services.AddOutbox(options => { options.UseInMemoryStore(); });
+
 public sealed class CustomErrorSanitizer : IErrorSanitizer
 {
     private static readonly string[] SensitivePatterns =
@@ -154,10 +161,6 @@ public sealed class CustomErrorSanitizer : IErrorSanitizer
         return message.Length > 4000 ? message[..4000] : message;
     }
 }
-
-// Register as Singleton before AddOutbox():
-builder.Services.AddSingleton<IErrorSanitizer, CustomErrorSanitizer>();
-builder.Services.AddOutbox(...);
 ```
 
 > [!CAUTION]

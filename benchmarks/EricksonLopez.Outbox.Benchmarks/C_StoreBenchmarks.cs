@@ -11,11 +11,6 @@ using Wolverine;
 
 namespace EricksonLopez.Outbox.Benchmarks;
 
-/// <remarks>
-/// NOTE: This benchmark spawns child processes via BenchmarkDotNet's default toolchain.
-/// If you have Malwarebytes or Windows Defender with PUA protection, add an exclusion for
-/// the benchmark output directory, or run with: --job Dry for a quick smoke-test.
-/// </remarks>
 [MemoryDiagnoser]
 [SimpleJob(iterationCount: 15, warmupCount: 10)]
 [HideColumns("Error", "StdDev", "Median", "RatioSD")]
@@ -24,6 +19,7 @@ public class C_StoreBenchmarks
     private InMemoryOutboxStore _store = null!;
     private OrderCreatedEvent _event = null!;
     private IServiceProvider _serviceProvider = null!;
+    private IServiceScope _scope = null!;
     private Microsoft.Extensions.Hosting.IHost _host = null!;
     private IPublishEndpoint _massTransitPublishEndpoint = null!;
     private IMessageBus _wolverineBus = null!;
@@ -54,13 +50,15 @@ public class C_StoreBenchmarks
         _host.StartAsync().GetAwaiter().GetResult();
 
         _serviceProvider = _host.Services;
-        _massTransitPublishEndpoint = _serviceProvider.GetRequiredService<IPublishEndpoint>();
-        _wolverineBus = _serviceProvider.GetRequiredService<IMessageBus>();
+        _scope = _serviceProvider.CreateScope();
+        _massTransitPublishEndpoint = _scope.ServiceProvider.GetRequiredService<IPublishEndpoint>();
+        _wolverineBus = _scope.ServiceProvider.GetRequiredService<IMessageBus>();
     }
 
     [GlobalCleanup]
     public async Task Cleanup()
     {
+        _scope?.Dispose();
         if (_host != null)
         {
             await _host.StopAsync();
@@ -71,12 +69,7 @@ public class C_StoreBenchmarks
     [IterationCleanup]
     public void IterationCleanup()
     {
-        // OutboxStore cleanup
-        var repo = _serviceProvider.GetRequiredService<EricksonLopez.Outbox.Persistence.IOutboxRepository>();
-        if (repo is InMemoryOutboxStoreRepository inMemoryRepo)
-        {
-            inMemoryRepo.Reset();
-        }
+        _store?.Reset();
     }
 
     [Benchmark(Baseline = true)]
@@ -107,7 +100,3 @@ public class C_StoreBenchmarks
             .StoreAsync();
     }
 }
-
-
-
-

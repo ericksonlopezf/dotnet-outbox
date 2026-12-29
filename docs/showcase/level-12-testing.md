@@ -2,7 +2,7 @@
 
 # Level 12: Testing Guide
 
-This level is the complete reference for testing code that uses `EricksonLopez.Outbox`. All testing utilities ship in the **core** `EricksonLopez.Outbox` package under the `EricksonLopez.Outbox.Testing` namespace — no additional package required.
+This level is the complete reference for testing code that uses `EricksonLopez.Outbox` and `EricksonLopez.Inbox`. All testing utilities ship in the dedicated **`EricksonLopez.Outbox.Testing`** and **`EricksonLopez.Inbox.Testing`** packages (`Levels/Level12_TestingAndVerification.cs`).
 
 ## 1. Testing Toolkit Overview
 
@@ -11,10 +11,10 @@ This level is the complete reference for testing code that uses `EricksonLopez.O
 | `InMemoryOutboxStore` | `IOutbox` | Captures stored messages in-memory for unit test assertions. |
 | `OutboxTesterImpl` | `IOutboxTester` | Wraps `InMemoryOutboxStore` and adds fluent assertion builder. |
 | `FakeBrokerPublisher` | `IBrokerPublisher` | Records publish calls; returns configurable `DispatchResult`. |
-| `FakeOutboxRepository` | `IOutboxRepository` | In-memory store that simulates fetch/mark/count operations. |
+| `FakeOutboxRepository` | `IOutboxRepository` | In-memory store that simulates fetch/mark/count/lease operations. |
 | `FakeDeadLetterRepository` | `IDeadLetterRepository` | In-memory DLQ for asserting dead-lettered messages. |
-| `FakeIdempotencyRepository` | `IIdempotencyRepository` | In-memory idempotency store; returns configurable `bool`. |
-| `FakeInboxIdempotencyChecker` | `IInboxIdempotencyChecker` | Configurable: always process, always skip, or per-ID control. |
+| `InMemoryInboxStore` | `IInboxStore` | In-memory two-phase Inbox store (`EricksonLopez.Inbox.Testing`). |
+| `InMemoryInboxDeadLetterStore` | `IInboxDeadLetterStore` | In-memory consumer DLQ store (`EricksonLopez.Inbox.Testing`). |
 | `FakeOutboxDispatcher` | — | Manually dispatches messages through a pipeline for dispatcher tests. |
 
 ---
@@ -187,50 +187,56 @@ public async Task Dispatcher_PublishesMessageToFakeBroker()
 [Fact]
 public async Task Dispatcher_HandlesPublishFailure()
 {
-    // Arrange — configure the fake to always return a transient failure
-    var fakeBroker = new FakeBrokerPublisher(
-        resultFactory: (message, metadata, ctx) =>
-            ValueTask.FromResult(
-                DispatchResult.FailAndRetry(         // ✅ Correct: not DispatchResult.Failure()
-                    new BrokerUnavailableException("Broker is down"))));
+    // Arrange
+    var fakeBroker = new FakeBrokerPublisher()
+        .WithFailure(new InvalidOperationException("Broker is down"));
 
-    // ... rest of test
+    var metadata = new OutboxMessageMetadata("corr-001", null, "order.created.v1");
+    var envelope = new MessageEnvelope<OrderCreatedEvent>(
+        new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), "cust-001", 100m, DateTimeOffset.UtcNow),
+        metadata);
+
+    // Act
+    var result = await fakeBroker.PublishAsync(
+        envelope,
+        new DispatchContext(CancellationToken.None, attempt: 1));
+
+    // Assert
+    Assert.False(result.Success);
+    Assert.True(result.ShouldRetry);
 }
 ```
 
 ---
 
-## 5. `FakeInboxIdempotencyChecker` — Testing Consumers
+## 5. `InMemoryInboxStore` — Testing Idempotent Consumers
 
 ```csharp
-using EricksonLopez.Outbox.Testing;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
+using EricksonLopez.Inbox.Testing;
+using Xunit;
 
 [Fact]
-public async Task Consumer_SkipsDuplicate()
+public async Task Consumer_SkipsCompleted_AndProcessesFirstTime()
 {
-    // Arrange — configure to simulate a duplicate (already processed)
-    var fakeChecker = new FakeInboxIdempotencyChecker(shouldProcess: false);
-    var consumer = new BillingConsumer(fakeChecker, _db);
+    // Arrange
+    var inboxStore = new InMemoryInboxStore();
+    var checker = new DefaultIdempotencyChecker(inboxStore, TimeProvider.System);
 
-    // Act
-    await consumer.HandleAsync(evt, messageId: "msg-001", transaction: null!, ct: default);
+    // Act 1: First execution runs business logic and marks entry Completed
+    bool firstRun = await checker.ExecuteIdempotentlyAsync(
+        "msg-001", "billing-service", ct => Task.CompletedTask, transaction: null, CancellationToken.None);
 
-    // Assert — business logic should NOT have been called (invoice not created)
-    Assert.Empty(_db.Invoices);
-}
+    // Act 2: Replay with identical key skips execution cleanly
+    bool secondRun = await checker.ExecuteIdempotentlyAsync(
+        "msg-001", "billing-service", ct => Task.CompletedTask, transaction: null, CancellationToken.None);
 
-[Fact]
-public async Task Consumer_ProcessesFirstMessage()
-{
-    // Arrange — configure to simulate first-time processing
-    var fakeChecker = new FakeInboxIdempotencyChecker(shouldProcess: true);
-    var consumer = new BillingConsumer(fakeChecker, _db);
-
-    // Act
-    await consumer.HandleAsync(evt, messageId: "msg-002", transaction: null!, ct: default);
-
-    // Assert — invoice was created
-    Assert.Single(_db.Invoices);
+    // Assert
+    Assert.True(firstRun);
+    Assert.False(secondRun);
 }
 ```
 
@@ -412,7 +418,7 @@ public class OutboxIntegrationTests : IAsyncLifetime
 
         // Act — store the event
         await outbox.StoreAsync(
-            new OrderCreatedEvent(Guid.NewGuid(), "cust-001", 99.99m),
+            new OrderCreatedEvent(Guid.NewGuid(), Guid.NewGuid(), "cust-001", 99.99m, DateTimeOffset.UtcNow),
             txCtx,
             default);
         await tx.CommitAsync();

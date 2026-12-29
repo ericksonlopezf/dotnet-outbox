@@ -10,7 +10,6 @@
       "!obj/**",
       "!**/*.g.cs",
       "!**/*.AssemblyInfo.cs",
-      "!**/Testing/**/*.cs",
       "!**/Generated/**/*.cs"
     ],
     "thresholds": {
@@ -41,18 +40,13 @@
       "ProducerOnlyMode",
       "ThirdPartyDeadLetterRepositoryRegistered",
       "ReturnArrayToPool",
-      "RecordMetrics",
-      "RecordMessageDispatched",
       "ConfigureAwait",
       "Dispose",
       "ToString",
       "GetHashCode",
       "Equals"
     ],
-    "ignore-mutations": [
-      "Initializer",
-      "String"
-    ],
+    "ignore-mutations": [],
     "concurrency": 2
   }
 }

@@ -8,7 +8,6 @@ using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Hosting;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Testing;
-using EricksonLopez.Result;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -18,16 +17,10 @@ using Sample.OrderService.Infrastructure.Testing;
 
 namespace Sample.OrderService.Endpoints;
 
-/// <summary>
-/// Level 9 — Extensions and Integrations
-/// Demonstrates ManualOutboxDispatcher (serverless/cron), the full Testing API
-/// (InMemoryOutboxStore, OutboxTesterImpl, fluent assertions).
-/// </summary>
 public static class Level9_ExtensionsEndpoints
 {
     public static void MapLevel9Extensions(this IEndpointRouteBuilder app)
     {
-        // ─── Endpoint 9a: ManualOutboxDispatcher ─────────────────────────────
         // ManualOutboxDispatcher allows triggering message dispatch
         // on demand — without needing the background service.
         //
@@ -61,17 +54,16 @@ public static class Level9_ExtensionsEndpoints
         .WithSummary("Level 9a - ManualOutboxDispatcher.DispatchPendingAsync(): dispatch on demand")
         .WithTags("Level 9 — Extensions");
 
-        // ─── Endpoint 9b: Complete Testing API ───────────────────────────────
         // The namespace EricksonLopez.Outbox.Testing provides a full API for
         // unit tests without a database:
         //   - InMemoryOutboxStore: implements IOutbox, captures messages in RAM.
         //   - OutboxTesterImpl: fluent assertions.
         //   - TestingOutboxExtensions: direct assertion methods on the store.
-        app.MapGet("/api/level9/testing-api", () =>
+        app.MapGet("/api/level9/testing-api", async (CancellationToken ct) =>
         {
-            // DemoBasicTestingFlow executes the complete testing cycle:
+            // DemoBasicTestingFlowAsync executes the complete testing cycle:
             // setup → act → assert with all available APIs.
-            var result = ShowcaseTestingGuide.DemoBasicTestingFlow();
+            var result = await ShowcaseTestingGuide.DemoBasicTestingFlowAsync(ct);
 
             return Results.Ok(new
             {
@@ -86,8 +78,8 @@ public static class Level9_ExtensionsEndpoints
                     "TestingOutboxExtensions (IOutboxTester) — ShouldHavePublishedOnce<T>(), ShouldHavePublishedOnce<T>(predicate), ShouldHavePublished<T>(predicate), ShouldHavePublishedTimes<T>(n), ShouldNotHavePublished<T>.",
                     "FakeBrokerPublisher — IBrokerPublisher without a real broker. For integration tests of the dispatcher.",
                     "FakeOutboxDispatcher — alternative IOutbox that captures messages as the dispatcher would see them.",
-                    "FakeOutboxRepository — IOutboxRepository in RAM. For tests of the background service dispatcher.",
-                    "FakeIdempotencyRepository — IIdempotencyRepository in RAM. For tests of IInboxIdempotencyChecker.",
+                    "FakeOutboxRepository — IOutboxRepository in RAM with monotonic Kleppmann FencingToken and RenewLeaseAsync.",
+                    "InMemoryInboxStore — two-phase IInboxStore in RAM (EricksonLopez.Inbox).",
                 }
             });
         })

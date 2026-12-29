@@ -19,7 +19,7 @@ public sealed class OutboxPipeline
     /// </summary>
     /// <param name="middlewares">The sequence of middleware components to include in the pipeline.</param>
     /// <param name="terminal">The final delegate to execute at the end of the middleware chain.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="middlewares"/> or <paramref name="terminal"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="middlewares"/> or <paramref name="terminal"/> is <see langword="null"/>.</exception>
     public OutboxPipeline(
         IEnumerable<IOutboxMiddleware> middlewares,
         OutboxPipelineDelegate terminal)
@@ -45,7 +45,10 @@ public sealed class OutboxPipeline
     /// <param name="message">The outbox message to process through the pipeline.</param>
     /// <param name="metadata">The metadata associated with the outbox message.</param>
     /// <param name="cancellationToken">A token that can be used to cancel the pipeline execution.</param>
-    /// <returns>A task that represents the asynchronous pipeline execution, yielding the final <see cref="DispatchResult"/>.</returns>
+    /// <returns>
+    /// A <see cref="ValueTask{TResult}"/> representing the asynchronous (or synchronously completed) pipeline execution.
+    /// The result contains the final <see cref="DispatchResult"/>.
+    /// </returns>
     public ValueTask<DispatchResult> ExecuteAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

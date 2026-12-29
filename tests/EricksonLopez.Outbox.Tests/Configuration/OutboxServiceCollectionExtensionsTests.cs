@@ -6,7 +6,7 @@ using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Diagnostics;
 using EricksonLopez.Outbox.Dispatcher;
 using EricksonLopez.Outbox.Hosting;
-using EricksonLopez.Outbox.Idempotency;
+using EricksonLopez.Outbox.MultiTenancy;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Serialization;
 using Microsoft.Extensions.DependencyInjection;
@@ -91,12 +91,16 @@ public class OutboxServiceCollectionExtensionsTests
 
         services.AddOutboxDispatcher();
 
-        services.Any(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(OutboxDispatcherBackgroundService)).Should().BeTrue();
+        services.Any(s => s.ServiceType == typeof(OutboxDispatcherBackgroundService) && s.ImplementationType == typeof(OutboxDispatcherBackgroundService)).Should().BeTrue();
+        services.Any(s => s.ServiceType == typeof(IHostedService)).Should().BeTrue();
         services.Any(s => s.ServiceType == typeof(OutboxChannel) && s.ImplementationType == typeof(OutboxChannel)).Should().BeTrue();
         services.Any(s => s.ServiceType == typeof(AdaptivePoller) && s.ImplementationType == typeof(AdaptivePoller)).Should().BeTrue();
         services.Any(s => s.ServiceType == typeof(IValidateOptions<OutboxDispatcherOptions>) && s.ImplementationType == typeof(OutboxDispatcherOptionsValidator)).Should().BeTrue();
 
         var provider = services.BuildServiceProvider();
+        provider.GetServices<IHostedService>().OfType<OutboxDispatcherBackgroundService>()
+            .Should().ContainSingle()
+            .Which.Should().BeSameAs(provider.GetRequiredService<OutboxDispatcherBackgroundService>());
         var options = provider.GetRequiredService<IOptions<OutboxDispatcherOptions>>().Value;
         options.BatchSize.Should().Be(100);
 
@@ -122,7 +126,8 @@ public class OutboxServiceCollectionExtensionsTests
             options.MaxDegreeOfParallelism = 4;
         });
 
-        services.Any(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(OutboxDispatcherBackgroundService)).Should().BeTrue();
+        services.Any(s => s.ServiceType == typeof(OutboxDispatcherBackgroundService) && s.ImplementationType == typeof(OutboxDispatcherBackgroundService)).Should().BeTrue();
+        services.Any(s => s.ServiceType == typeof(IHostedService)).Should().BeTrue();
         services.Any(s => s.ServiceType == typeof(OutboxChannel)).Should().BeTrue();
         services.Any(s => s.ServiceType == typeof(AdaptivePoller)).Should().BeTrue();
         services.Any(s => s.ServiceType == typeof(IValidateOptions<OutboxDispatcherOptions>) && s.ImplementationType == typeof(OutboxDispatcherOptionsValidator)).Should().BeTrue();
@@ -146,42 +151,25 @@ public class OutboxServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void AddOutboxInbox_StandaloneWithoutLogging_ResolvesOptions()
+    public void AddOutbox_UseTenantBrokerRouter_RegistersSingletonRouter()
     {
         var services = new ServiceCollection();
-        services.AddOutboxInbox();
+        var router = Substitute.For<ITenantBrokerRouter>();
+        services.AddOutbox(o => o.UseTenantBrokerRouter(router));
 
-        var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<OutboxInboxOptions>>().Value;
-        options.Should().NotBeNull();
-        options.RetentionPeriod.Should().Be(TimeSpan.FromDays(7));
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<ITenantBrokerRouter>().Should().BeSameAs(router);
     }
 
     [Fact]
-    public void AddOutboxInbox_WithAction_ConfiguresOptions_And_Registers_Services()
+    public void AddOutboxDispatcher_InvalidLeaseRenewalInterval_ThrowsOptionsValidationException()
     {
         var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddScoped(_ => Substitute.For<global::EricksonLopez.Outbox.Persistence.IIdempotencyRepository>());
+        services.AddOutboxDispatcher(o => o.LeaseRenewalInterval = TimeSpan.Zero);
 
-        services.AddOutboxInbox(options =>
-        {
-            options.RetentionPeriod = TimeSpan.FromDays(14);
-            options.CleanupInterval = TimeSpan.FromHours(6);
-        });
-
-        services.Any(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(InboxCleanupService)).Should().BeTrue();
-        services.Any(s => s.ServiceType == typeof(IInboxIdempotencyChecker) && s.ImplementationType == typeof(InboxIdempotencyChecker)).Should().BeTrue();
-
-        var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<OutboxInboxOptions>>().Value;
-        options.RetentionPeriod.Should().Be(TimeSpan.FromDays(14));
-        options.CleanupInterval.Should().Be(TimeSpan.FromHours(6));
-
-        using var scope = provider.CreateScope();
-        var checker = scope.ServiceProvider.GetRequiredService<IInboxIdempotencyChecker>();
-        checker.Should().NotBeNull();
-        checker.Should().BeOfType<InboxIdempotencyChecker>();
+        using var provider = services.BuildServiceProvider();
+        var act = () => _ = provider.GetRequiredService<IOptions<OutboxDispatcherOptions>>().Value;
+        act.Should().Throw<OptionsValidationException>();
     }
 
     [Fact]
@@ -232,19 +220,6 @@ public class OutboxServiceCollectionExtensionsTests
         var provider = services.BuildServiceProvider();
         var act = () => _ = provider.GetRequiredService<IOptions<OutboxDispatcherOptions>>().Value;
         act.Should().Throw<OptionsValidationException>();
-    }
-
-    [Fact]
-    public void AddOutboxInbox_RegistersInboxCleanupHostedService()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddScoped(_ => Substitute.For<global::EricksonLopez.Outbox.Persistence.IIdempotencyRepository>());
-        services.AddOutboxInbox();
-
-        var provider = services.BuildServiceProvider();
-        var hostedServices = provider.GetServices<IHostedService>();
-        hostedServices.Should().ContainSingle(s => s is InboxCleanupService);
     }
 
     [Fact]
@@ -303,6 +278,61 @@ public class OutboxServiceCollectionExtensionsTests
 
         var hosted = provider.GetServices<IHostedService>();
         hosted.Should().ContainSingle(s => s is OutboxCleanupService);
+    }
+
+    [Fact]
+    public void AddOutbox_And_AddOutboxDispatcher_PreRegisteredPublisherRoutesOnlyCollectorAndIdempotency_Covered()
+    {
+        // 1. Pre-registered IBrokerPublisher BEFORE AddOutbox() without DefaultPublisherFactory is picked up by IBrokerSelector
+        var prePub = Substitute.For<IBrokerPublisher>();
+        var sPre = new ServiceCollection();
+        sPre.AddSingleton(prePub);
+        sPre.AddOutbox();
+        using (var spPre = sPre.BuildServiceProvider())
+        {
+            var sel = spPre.GetRequiredService<IBrokerSelector>();
+            var msg = new OutboxMessage(Guid.NewGuid(), "any", default, null, null, ReadOnlyMemory<byte>.Empty, DateTimeOffset.UtcNow, null, null, 0, 0, null);
+            sel.GetPublisher(msg).Should().BeSameAs(prePub);
+        }
+
+        // 2. Routes-only without default publisher registers SelectorBrokerPublisher as IBrokerPublisher
+        var routePub = Substitute.For<IBrokerPublisher>();
+        var sRoutesOnly = new ServiceCollection();
+        sRoutesOnly.AddOutbox(o => o.Route("orders").ToPublisher(routePub));
+        using (var spRoutes = sRoutesOnly.BuildServiceProvider())
+        {
+            var pub = spRoutes.GetRequiredService<IBrokerPublisher>();
+            pub.Should().BeOfType<SelectorBrokerPublisher>();
+        }
+
+        // 3. No pre-registered & no factory -> IBrokerSelector.GetPublisher throws because defaultPublisher is null
+        var sNoPub = new ServiceCollection();
+        sNoPub.AddSingleton(Substitute.For<IOutboxRepository>());
+        sNoPub.AddSingleton(Substitute.For<IOutboxSerializer>());
+        sNoPub.AddSingleton(Substitute.For<IOutboxMessageTypeResolver>());
+        sNoPub.AddOutbox();
+        using (var spNoPub = sNoPub.BuildServiceProvider())
+        {
+            var sel = spNoPub.GetRequiredService<IBrokerSelector>();
+            var msg = new OutboxMessage(Guid.NewGuid(), "any", default, null, null, ReadOnlyMemory<byte>.Empty, DateTimeOffset.UtcNow, null, null, 0, 0, null);
+            Action getPub = () => sel.GetPublisher(msg);
+            getPub.Should().Throw<InvalidOperationException>();
+
+            // Collector & PreCommitFlusher resolve same ScopedOutboxCollector instance; Accessor registered
+            using var scope = spNoPub.CreateScope();
+            var collector = scope.ServiceProvider.GetRequiredService<ScopedOutboxCollector>();
+            scope.ServiceProvider.GetRequiredService<IOutboxCollector>().Should().BeSameAs(collector);
+            scope.ServiceProvider.GetRequiredService<IOutboxPreCommitFlusher>().Should().BeSameAs(collector);
+        }
+
+        // 4. AddOutboxDispatcher called twice after AddOutbox registers OutboxDispatcherBackgroundService ONCE (not duplicated!)
+        var sDisp = new ServiceCollection();
+        sDisp.AddLogging();
+        sDisp.AddOutbox(o => o.UseBroker(_ => prePub));
+        sDisp.AddOutboxDispatcher();
+        sDisp.AddOutboxDispatcher(o => o.BatchSize = 25);
+        sDisp.Any(d => d.ServiceType == typeof(IOutboxDispatchContextAccessor)).Should().BeTrue();
+        sDisp.Count(d => d.ServiceType == typeof(IHostedService) && d.ImplementationFactory is not null).Should().Be(1);
     }
 }
 

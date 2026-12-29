@@ -14,7 +14,7 @@ function logFail(msg) {
     failureCount++;
 }
 
-function walk(dir, excludeDirs = ['bin', 'obj', '.git', 'StrykerOutput', 'BenchmarkDotNet.Artifacts', 'TestResults', 'coveragereport', 'node_modules', 'MEGA-AUDITORIA', 'audit-reports']) {
+function walk(dir, excludeDirs = ['bin', 'obj', '.git', 'StrykerOutput', 'BenchmarkDotNet.Artifacts', 'TestResults', 'coveragereport', 'node_modules']) {
     let results = [];
     if (!fs.existsSync(dir)) return results;
     const list = fs.readdirSync(dir);
@@ -47,6 +47,7 @@ const standardExceptions = new Set([
     'GOVERNANCE.MD',
     'SUPPORT.MD',
     'ROADMAP.MD',
+    'AUDIT.MD',
     'BOUNDARY.MD',
     'PULL_REQUEST_TEMPLATE.MD',
     'CODEOWNERS',
@@ -303,19 +304,20 @@ if (!changelogPath) {
     let firstReleaseVersion = null;
     let firstReleaseDate = null;
 
-    for (let i = 0; i < clLines.Count || i < clLines.length; i++) {
+    for (let i = 0; i < clLines.length; i++) {
         const line = clLines[i].trim();
         if (/^##\s*\[Unreleased\]\s*$/i.test(line)) {
             hasUnreleased = true;
             continue;
         }
-        if (hasUnreleased) {
-            const m = /^##\s*\[(\d+\.\d+\.\d+)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(line);
-            if (m) {
-                firstReleaseVersion = m[1];
-                firstReleaseDate = m[2];
-                break;
+        const m = /^##\s*\[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]\s*-\s*(?:\d{4}-\d{2}-\d{2}|Unreleased)\s*$/i.exec(line);
+        if (m) {
+            if (/-\s*Unreleased\s*$/i.test(line)) {
+                hasUnreleased = true;
             }
+            firstReleaseVersion = m[1];
+            firstReleaseDate = 'Unreleased';
+            break;
         }
     }
 

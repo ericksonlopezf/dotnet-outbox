@@ -2,41 +2,13 @@
 
 # Public API Reference Guide (Microsoft Learn Format)
 
-This document provides the official technical reference for all public APIs in the `EricksonLopez.Outbox` and `EricksonLopez.Inbox` ecosystem.
+Authoritative technical reference for the core public contracts across `EricksonLopez.Outbox` and `EricksonLopez.Inbox` (v4.0.0, `.NET 10 LTS`). For the complete 1,366-entry symbol table across all 44 `src/` packages, see [`docs/showcase/api-inventory.md`](showcase/api-inventory.md).
 
 ---
 
-## Table of Contents
+## `EricksonLopez.Outbox.IOutbox.StoreAsync<TMessage>(TMessage, IOutboxTransactionContext, CancellationToken)`
 
-1. [Core Producer API (`EricksonLopez.Outbox.Abstractions` & `EricksonLopez.Outbox`)](#1-core-producer-api)
-2. [Fluent Message Builder API (`OutboxMessageBuilder<T>`)](#2-fluent-message-builder-api)
-3. [Configuration & Dependency Injection](#3-configuration--dependency-injection)
-4. [Dispatcher & Background Processing](#4-dispatcher--background-processing)
-5. [Persistence & Transaction Contexts](#5-persistence--transaction-contexts)
-6. [Resilience & Retry Policies](#6-resilience--retry-policies)
-7. [Serialization & Type Resolvers](#7-serialization--type-resolvers)
-8. [Inbox & Consumer Idempotency](#8-inbox--consumer-idempotency)
-9. [Storage Providers Reference](#9-storage-providers-reference)
-10. [Broker Publishers Reference](#10-broker-publishers-reference)
-11. [Testing & In-Memory Verification API](#11-testing--in-memory-verification-api)
-
----
-
-## 1. Core Producer API
-
-### `IOutbox` Interface
-
-**Namespace:** `EricksonLopez.Outbox`  
-**Assembly:** `EricksonLopez.Outbox.Abstractions.dll`
-
-The primary contract for storing messages atomically within a database transaction.
-
-#### Methods
-
-##### `StoreAsync<TMessage>(TMessage, IOutboxTransactionContext, CancellationToken)`
-
-Stores a single message in the outbox table within the specified transaction.
-
+### 1. Signature
 ```csharp
 ValueTask StoreAsync<TMessage>(
     TMessage message,
@@ -44,496 +16,873 @@ ValueTask StoreAsync<TMessage>(
     CancellationToken cancellationToken = default) where TMessage : notnull;
 ```
 
-- **Parameters:**
-  - `message` (`TMessage`): The domain or integration event instance to store. Cannot be null.
-  - `transaction` (`IOutboxTransactionContext`): The ambient database transaction context (e.g. `DbTransactionContext`).
-  - `cancellationToken` (`CancellationToken`): Token to observe while waiting for the task to complete.
-- **Returns:** `ValueTask` representing the asynchronous store operation.
-- **Exceptions:**
-  - `ArgumentNullException`: Thrown if `transaction` is null. The `message` parameter is enforced non-null by the `where TMessage : notnull` generic constraint at compile time.
-  - `OutboxTypeNotRegisteredException` (subtype of `OutboxException`): Thrown if the message type alias is not registered and `ThrowOnUnregisteredType=true`.
-  - `OutboxPayloadTooLargeException`: Thrown if the serialized payload exceeds `MaxPayloadSizeInBytes`.
-  - `OutboxHeadersTooLargeException`: Thrown if the serialized headers exceed `MaxHeaderSizeInBytes`.
-- **Remarks:** This method is atomic. If the surrounding database transaction is committed, the message is guaranteed to be persisted. If rolled back, the message is discarded.
-- **Example:**
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `message` | `TMessage` | Domain or integration event to serialize and store atomically. | Must be non-null (`TMessage : notnull`), registered via `[OutboxMessage("alias")]` or `AddOutbox`, and within `MaxPayloadSizeInBytes`. | Required |
+| `transaction` | `IOutboxTransactionContext` | Active local database transaction (`DbTransactionContext` or `MongoDbTransactionContext`). | Must be non-null and backed by an open transaction matching the configured store. | Required |
+| `cancellationToken` | `CancellationToken` | Cooperative cancellation token propagated to `IOutboxRepository.InsertAsync`. | Checked prior to and during database I/O. | `default` |
+
+### 3. Returns
+`ValueTask` representing the asynchronous outbox persistence operation.
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown when `message` or `transaction` is `null`.
+- `OutboxTypeNotRegisteredException`: Thrown when `ThrowOnUnregisteredType` is `true` and `TMessage` is missing from `IOutboxMessageTypeResolver`.
+- `OutboxPayloadTooLargeException` / `OutboxHeadersTooLargeException`: Thrown when serialized size exceeds `MaxPayloadSizeInBytes` / `MaxHeaderSizeInBytes`.
+
+### 5. Remarks
+Executes inside the caller's open database transaction; no message is visible to background dispatchers until the transaction commits. Thread-safe per scoped `IOutbox` resolution; zero runtime reflection under `NativeAotJsonSerializer`.
+
+### 6. Basic Example
 ```csharp
-await using var conn = await dataSource.OpenConnectionAsync(ct);
-await using var tx = await conn.BeginTransactionAsync(ct);
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Persistence;
+using Npgsql;
 
-var @event = new OrderCreatedEvent(order.Id, order.CustomerId, order.Total, DateTimeOffset.UtcNow);
-await outbox.StoreAsync(@event, tx.ToOutboxContext(), ct);
-
-await tx.CommitAsync(ct);
-```
-
----
-
-##### `StoreAsync<TMessage>(ReadOnlyMemory<TMessage>, IOutboxTransactionContext, CancellationToken)`
-
-Stores a batch of messages in the outbox table using a zero-allocation `ReadOnlyMemory<TMessage>` slice.
-
-```csharp
-ValueTask StoreAsync<TMessage>(
-    ReadOnlyMemory<TMessage> messages,
-    IOutboxTransactionContext transaction,
-    CancellationToken cancellationToken = default) where TMessage : notnull;
-```
-
-- **Parameters:**
-  - `messages` (`ReadOnlyMemory<TMessage>`): Contiguous memory slice of messages to insert in a single SQL batch.
-  - `transaction` (`IOutboxTransactionContext`): The ambient transaction context.
-  - `cancellationToken` (`CancellationToken`): Cancellation token.
-- **Performance:** Zero intermediate heap allocation; ideal for high-throughput batching loops with pre-rented buffers.
-
----
-
-##### `StoreAsync<TMessage>(TMessage, IOutboxTransactionContext, OutboxMessageMetadata, DateTimeOffset?, CancellationToken)`
-
-Stores a message with explicit pre-built metadata and optional delayed delivery timestamp.
-
-```csharp
-ValueTask StoreAsync<TMessage>(
-    TMessage message,
-    IOutboxTransactionContext transaction,
-    OutboxMessageMetadata metadata,
-    DateTimeOffset? deliverAt,
-    CancellationToken cancellationToken = default) where TMessage : notnull;
-```
-
-- **Parameters:**
-  - `metadata` (`OutboxMessageMetadata`): Struct containing CorrelationId, CausationId, and custom headers.
-  - `deliverAt` (`DateTimeOffset?`): Timestamp when the message becomes eligible for polling. If null, dispatched immediately.
-
----
-
-##### `Publish<TMessage>(TMessage)` (Extension Method)
-
-Initializes the fluent builder for fine-grained message configuration before storing. Provided as an extension method in `EricksonLopez.Outbox` (`OutboxPublishExtensions.cs`) and implemented on `DefaultOutbox` and `InMemoryOutboxStore`.
-
-```csharp
-OutboxMessageBuilder<TMessage> Publish<TMessage>(this IOutbox outbox, TMessage message) where TMessage : notnull;
-```
-
-- **Returns:** `OutboxMessageBuilder<TMessage>` — a `sealed class` (heap-allocated, `IDisposable`). Dispose is handled automatically by `await StoreAsync()`. Do **not** manually call `Dispose()` unless aborting the fluent chain early.
-
----
-
-##### `EnqueueAsync<TMessage>` (Extension Methods — `OutboxPublishExtensions`)
-
-Four convenience overloads provided as extension methods in `EricksonLopez.Outbox` (`OutboxPublishExtensions`). These wrap the core `IOutbox.StoreAsync` overloads with explicit null guards and a cleaner call site for simple messaging scenarios.
-
-**Namespace:** `EricksonLopez.Outbox`  
-**Assembly:** `EricksonLopez.Outbox.dll`
-
-```csharp
-// 1. Single message (direct enqueue, no metadata)
-public static ValueTask EnqueueAsync<TMessage>(
-    this IOutbox outbox,
-    TMessage message,
-    IOutboxTransactionContext transaction,
-    CancellationToken cancellationToken = default)
-    where TMessage : class;
-
-// 2. Batch via ReadOnlyMemory<TMessage> (zero-copy slice)
-public static ValueTask EnqueueAsync<TMessage>(
-    this IOutbox outbox,
-    ReadOnlyMemory<TMessage> messages,
-    IOutboxTransactionContext transaction,
-    CancellationToken cancellationToken = default)
-    where TMessage : class;
-
-// 3. Batch via IEnumerable<TMessage> (convenience, materializes internally)
-public static ValueTask EnqueueAsync<TMessage>(
-    this IOutbox outbox,
-    IEnumerable<TMessage> messages,
-    IOutboxTransactionContext transaction,
-    CancellationToken cancellationToken = default)
-    where TMessage : class;
-
-// 4. Single message with explicit metadata and scheduled delivery
-public static ValueTask EnqueueAsync<TMessage>(
-    this IOutbox outbox,
-    TMessage message,
-    IOutboxTransactionContext transaction,
-    OutboxMessageMetadata metadata,
-    DateTimeOffset? deliverAt = null,
-    CancellationToken cancellationToken = default)
-    where TMessage : class;
-```
-
-- **Exceptions:** All overloads throw `ArgumentNullException` if `outbox`, `message` (where applicable), or `transaction` is null.
-- **Difference vs `Publish<T>()`:** `EnqueueAsync` stores messages immediately without a fluent chain. Use `Publish<T>()` when you need to attach correlation IDs, custom headers, or delayed delivery.
-- **Example:**
-```csharp
-// Direct enqueue — simplest API for fire-and-go scenarios
-await outbox.EnqueueAsync(@event, tx.ToOutboxContext(), ct);
-
-// Batch enqueue via ReadOnlyMemory
-ReadOnlyMemory<OrderCreatedEvent> batch = events.AsMemory();
-await outbox.EnqueueAsync(batch, tx.ToOutboxContext(), ct);
-```
-
----
-
-## 2. Fluent Message Builder API
-
-### `OutboxMessageBuilder<TMessage>`
-
-**Namespace:** `EricksonLopez.Outbox`  
-**Assembly:** `EricksonLopez.Outbox.dll`  
-**Type:** `sealed class` implementing `IDisposable`
-
-> [!NOTE]
-> `OutboxMessageBuilder<TMessage>` is a **heap-allocated class**, not a `ref struct`. It rents an internal
-> `MetadataEntry[]` from `ArrayPool<MetadataEntry>.Shared` when headers are added, and returns it on
-> disposal. The builder is automatically disposed by `StoreAsync()`. If you abandon the fluent chain
-> without calling `StoreAsync()`, dispose the builder manually to avoid a pool buffer leak. See [ADR-037](adr/037-outboxmessagebuilder-sealed-class-rationale.md).
-
-#### Methods
-
-| Method Signature | Description |
-| :--- | :--- |
-| `WithTransaction(IOutboxTransactionContext transaction)` | Binds the target database transaction context. |
-| `WithCorrelationId(string correlationId)` | Sets the distributed tracing Correlation ID header. |
-| `WithCausationId(string causationId)` | Sets the Causation ID header indicating the command origin. |
-| `WithHeader(string key, string value)` | Adds a custom metadata key-value header entry. |
-| `WithTenantId(string tenantId)` | Adds the reserved `x-tenant-id` header (shortcut for `WithHeader("x-tenant-id", tenantId)`). |
-| `WithDelay(TimeSpan delay)` | Schedules delivery after a specified time delay from now. Sets the `deliver_at` column. |
-| `WithDeliverAt(DateTimeOffset deliverAt)` | Schedules delivery at an exact absolute UTC timestamp. Sets the `deliver_at` column. |
-| `StoreAsync(CancellationToken ct = default)` | Persists the configured message into the database and disposes the builder. |
-
-#### Example
-```csharp
-await outbox.Publish(@event)
-    .WithCorrelationId(correlationId)
-    .WithCausationId(commandId)
-    .WithTenantId(tenantId)           // idiomatic: sets x-tenant-id header
-    .WithHeader("X-Source-System", "showcase")
-    .WithDelay(TimeSpan.FromMinutes(10))
-    .WithTransaction(tx.ToOutboxContext())
-    .StoreAsync(cancellationToken);
-```
-
----
-
-## 3. Configuration & Dependency Injection
-
-### `OutboxServiceCollectionExtensions`
-
-**Namespace:** `EricksonLopez.Outbox.Hosting`
-
-```csharp
-public static class OutboxServiceCollectionExtensions
+public static async Task StoreOrderAsync(NpgsqlDataSource ds, IOutbox outbox, object evt, CancellationToken ct)
 {
-    // Registers core Outbox services (IOutbox, Serializer, TypeResolver)
-    public static IServiceCollection AddOutbox(
-        this IServiceCollection services, 
-        Action<OutboxOptions> configure);
-
-    // Registers the background Dispatcher daemon
-    public static IServiceCollection AddOutboxDispatcher(
-        this IServiceCollection services, 
-        Action<OutboxDispatcherOptions> configure);
-
-    // Registers the Inbox deduplication retention daemon
-    public static IServiceCollection AddOutboxInbox(
-        this IServiceCollection services, 
-        Action<OutboxInboxOptions> configure);
+    await using var conn = await ds.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    await outbox.StoreAsync(evt, tx.ToOutboxContext(), ct);
+    await tx.CommitAsync(ct);
 }
 ```
 
-> [!TIP]
-> To purge dispatched messages in soft-delete mode (`DeleteOnDispatch = false`), call
-> `IOutboxRepository.PurgeDispatchedMessagesAsync(cutoff, batchSize, ct)` directly from your own
-> `IHostedService` or scheduled job (e.g., Hangfire, NCronJob, Quartz.NET).
+### 7. Advanced Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
-### `OutboxOptions` Routing API
+public static async Task StoreWithEfCoreAsync(DbContext db, IOutbox outbox, object evt, CancellationToken ct)
+{
+    await using var efTx = await db.Database.BeginTransactionAsync(ct);
+    await db.SaveChangesAsync(ct);
+    await outbox.StoreAsync(evt, efTx.GetDbTransaction().ToOutboxContext(), ct);
+    await efTx.CommitAsync(ct);
+}
+```
 
-| Method | Returns | Description |
-|---|---|---|
-| `Route(string alias)` | `BrokerRouteBuilder` | Configures a single alias to a specific publisher. |
-| `RouteGroup(params string[] aliases)` | `BrokerRouteGroupBuilder` | Configures multiple aliases to the same publisher (params array). |
-| `RouteGroup(IEnumerable<string> aliases)` | `BrokerRouteGroupBuilder` | Configures multiple aliases from any enumerable. |
+### 8. Best Practices
+- Always commit the transaction after `StoreAsync` completes.
+- Prefer `NativeAotJsonSerializer` with `UseGeneratedTypes(JsonSerializerContext)` for Native AOT deployments.
 
-### Options Classes
+### 9. Performance Profile
+Amortized `[ThreadStatic] ArrayPoolBufferWriter<byte>` serialization (~448 B total allocation on single-message `StoreAsync` in BenchmarkDotNet). Single parameterized SQL `INSERT`.
 
-#### `OutboxDispatcherOptions`
-- `BatchSize` (`int`, default: 100): Maximum messages fetched per poll.
-- `MaxDegreeOfParallelism` (`int`, default: `min(ProcessorCount, 8)`): Concurrent pipeline dispatch tasks.
-- `PollingInterval` (`TimeSpan`, default: 500ms): Poller sleep duration when queue is empty.
-- `UseAdaptivePolling` (`bool`, default: true): Dynamically switches between 0ms (under load) and PollingInterval (idle).
-- `ChannelCapacity` (`int`, default: 1000): Capacity of internal bounded channel for worker backpressure.
-- `MaxBatchesPerSecond` (`int`, default: 0): Rate limit for backlog drain (0 = unlimited).
-- `MaxRetryCount` (`int`, default: 10): Max retries before dead-lettering.
-- `ReclaimTimeout` (`TimeSpan`, default: 5 min): InFlight lock expiration for crash recovery.
-- `ReclaimInterval` (`TimeSpan`, default: 1 min): Frequency of the stale message recovery job.
-- `HasOnlySingletonMiddlewares` (`bool`, default: false): Caches pipeline delegate per batch when all middlewares are Singleton.
+### 10. Common Errors
+- Passing `null!` as `transaction` triggers Roslyn diagnostic `OUTBOX007` and throws `ArgumentNullException`.
 
-#### `OutboxRuntimeOptions`
+### 11. When to Use
+Any single-event transactional write where default metadata suffices.
 
-Configured inside `options.ConfigureRuntimeOptions(ro => { ... })`:
-
-| Property | Type | Default | Description |
-|----------|------|---------|-------------|
-| `SchemaName` | `string` | `"outbox"` | Database schema where outbox tables reside. |
-| `TableName` | `string` | `"messages"` | Base name of the outbox messages table. |
-| `MaxPayloadSizeInBytes` | `int` | `1,048,576` | Max serialized payload in bytes. Throws `OutboxPayloadTooLargeException` if exceeded. |
-| `MaxHeaderSizeInBytes` | `int` | `65,536` | Max serialized metadata headers in bytes. Throws `OutboxHeadersTooLargeException` if exceeded. |
-| `ThrowOnUnregisteredType` | `bool` | `true` | Throws `OutboxTypeNotRegisteredException` if alias is not registered. |
-| `DeleteOnDispatch` | `bool` | `true` | Physically deletes dispatched messages. Set to `false` for soft-delete audit trails. |
-| `MaxMessageAge` | `TimeSpan` | `30 days` | Maximum age before a message is eligible for cleanup or archival. |
-| `MaxBackoffSeconds` | `int` | `3600` | Maximum exponential backoff ceiling (seconds) for failed messages. |
-| `MaxStoreRatePerSecond` | `int` | `0` | Max messages stored per second via `IOutbox.StoreAsync`. `0` = no limit. |
-| `LargeTableThreshold` | `int` | `50,000` | Row count above which catalog estimates replace `COUNT(*)` for PostgreSQL. |
-| `ReclaimBatchLimit` | `int` | `1000` | Max stale `InFlight` messages reclaimed per cycle. |
-| `IncludeMessageTypeTag` | `bool` | `true` | Adds `messaging.message.type` dimension to OpenTelemetry metrics instruments. |
+### 12. When NOT to Use
+Do not use for bulk loops—use `StoreAsync<TMessage>(ReadOnlyMemory<TMessage>, ...)` for `UNNEST`/batch throughput, or `Publish<TMessage>()` when attaching correlation/tenant/delay metadata.
 
 ---
 
-## 4. Dispatcher & Resilience
+## `EricksonLopez.Outbox.IOutbox.StoreAsync<TMessage>(ReadOnlyMemory<TMessage>, IOutboxTransactionContext, CancellationToken)`
 
-### `DispatchResult`
-
-**Namespace:** `EricksonLopez.Outbox`  
-**Type:** `readonly record struct`
-
-Returned by `IBrokerPublisher.PublishRawAsync()` to signal publication outcome.
-
+### 1. Signature
 ```csharp
-public readonly record struct DispatchResult
-{
-    public bool Success { get; }
-    public bool ShouldRetry { get; }
-    public bool IncrementRetryCount { get; }
-    public Exception? Exception { get; }
-    public string? ErrorMessage { get; }
+ValueTask StoreAsync<TMessage>(
+    ReadOnlyMemory<TMessage> messages,
+    IOutboxTransactionContext transaction,
+    CancellationToken cancellationToken = default) where TMessage : notnull;
+```
 
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `messages` | `ReadOnlyMemory<TMessage>` | Contiguous slice of message payloads to persist in a single batch. | Each element must be non-null, registered, and within `MaxPayloadSizeInBytes`. Empty memory returns immediately. | Required |
+| `transaction` | `IOutboxTransactionContext` | Active open database transaction context. | Must be non-null and open when persisting the batch. | Required |
+| `cancellationToken` | `CancellationToken` | Cooperative cancellation token. | Propagated to `IOutboxRepository.InsertBatchAsync`. | `default` |
+
+### 3. Returns
+`ValueTask` completing once all records in `messages` have been inserted via `IOutboxRepository.InsertBatchAsync`.
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown when `transaction` is `null`.
+- `OutboxTypeNotRegisteredException` / `OutboxPayloadTooLargeException`: Enforced per element prior to batch insertion.
+
+### 5. Remarks
+Zero intermediate collection copy; delegates directly to storage batch primitives (`UNNEST` in PostgreSQL, chunked multi-row `INSERT` in SQLite/MySQL/MariaDB/SqlServer).
+
+### 6. Basic Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Persistence;
+
+public static ValueTask StoreBatchAsync<T>(IOutbox outbox, T[] items, IOutboxTransactionContext tx, CancellationToken ct) where T : notnull
+    => outbox.StoreAsync(new ReadOnlyMemory<T>(items), tx, ct);
+```
+
+### 7. Advanced Example
+```csharp
+using System;
+using System.Buffers;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Persistence;
+
+public static async ValueTask StorePooledBatchAsync<T>(IOutbox outbox, int count, Func<int, T> factory, IOutboxTransactionContext tx, CancellationToken ct) where T : notnull
+{
+    var rented = ArrayPool<T>.Shared.Rent(count);
+    try
+    {
+        for (int i = 0; i < count; i++) rented[i] = factory(i);
+        await outbox.StoreAsync(new ReadOnlyMemory<T>(rented, 0, count), tx, ct);
+    }
+    finally
+    {
+        ArrayPool<T>.Shared.Return(rented, clearArray: true);
+    }
+}
+```
+
+### 8. Best Practices
+- Rent arrays from `ArrayPool<T>.Shared` for high-frequency batch ingestion.
+
+### 9. Performance Profile
+`O(N)` serialization with zero array copies; PostgreSQL `UNNEST` unrolls arrays at native C speed in one round-trip.
+
+### 10. Common Errors
+- Passing an `IEnumerable<T>` without calling `OutboxExtensions.StoreAsync(outbox, enumerable, tx)` resolves to `StoreAsync<IEnumerable<T>>` instead of batching.
+
+### 11. When to Use
+Bulk ingestion, CSV/telemetry pipelines, and multi-event command handlers.
+
+### 12. When NOT to Use
+Do not use when each message needs distinct `DeliverAt` or per-message `CorrelationId`; call `Publish<T>()` or the explicit metadata overload instead.
+
+---
+
+## `EricksonLopez.Outbox.OutboxMessageBuilder<TMessage>.StoreAsync(CancellationToken)`
+
+### 1. Signature
+```csharp
+public ValueTask StoreAsync(CancellationToken cancellationToken = default);
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `cancellationToken` | `CancellationToken` | Cooperative cancellation token propagated to storage persistence. | Builder instance must not be already disposed (`StoreAsync()` is single-use); transaction must be configured via `WithTransaction` or `WithAmbientTransaction`. | `default` |
+
+### 3. Returns
+`ValueTask` representing the persisted outbox write; automatically disposes the builder and returns rented `MetadataEntry[]` buffers to `ArrayPool<MetadataEntry>.Shared`.
+
+### 4. Exceptions & Failure Contracts
+- `ObjectDisposedException`: Thrown if `StoreAsync()` is called more than once on the same builder instance (`BC-023`).
+- `InvalidOperationException`: Thrown if neither `.WithTransaction(...)` nor `.WithAmbientTransaction(...)` was configured (`OUTBOX010`).
+
+### 5. Remarks
+`OutboxMessageBuilder<TMessage>` is a `sealed class` implementing `IDisposable` (`ADR-037`). Always terminate the fluent chain with `await ...StoreAsync(ct)`.
+
+### 6. Basic Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Persistence;
+
+public static ValueTask PublishWithCorrelationAsync<T>(IOutbox outbox, T evt, IOutboxTransactionContext tx, CancellationToken ct) where T : notnull
+    => outbox.Publish(evt)
+        .WithTransaction(tx)
+        .WithCorrelationId(Guid.NewGuid().ToString("N"))
+        .StoreAsync(ct);
+```
+
+### 7. Advanced Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Persistence;
+
+public static ValueTask PublishTenantDelayedAsync<T>(IOutbox outbox, T evt, IOutboxTransactionContextAccessor accessor, CancellationToken ct) where T : notnull
+    => outbox.Publish(evt)
+        .WithAmbientTransaction(accessor)
+        .WithTenantId("tenant-acme")
+        .WithCompanyId("company-01")
+        .WithHeader("x-region", "eu-west-1")
+        .WithDelay(TimeSpan.FromMinutes(5))
+        .StoreAsync(ct);
+```
+
+### 8. Best Practices
+- Use `.WithTenantId(...)` and `.WithCompanyId(...)` so `ITenantBrokerRouter` and PostgreSQL RLS middleware propagate tenant scopes cleanly.
+
+### 9. Performance Profile
+Rents header arrays from `ArrayPool<MetadataEntry>.Shared` and returns them deterministically on `StoreAsync` disposal.
+
+### 10. Common Errors
+- Abandoning a builder without calling `StoreAsync()` triggers Roslyn `OUTBOX008`.
+- Reusing a builder variable across two `StoreAsync()` calls throws `ObjectDisposedException` (`BC-023`).
+
+### 11. When to Use
+Whenever you need correlation/causation IDs, custom headers, tenant/company scopes, or delayed delivery (`WithDelay` / `WithDeliverAt`).
+
+### 12. When NOT to Use
+Do not use inside tight batch loops where `StoreAsync(ReadOnlyMemory<T>, ...)` avoids per-item builder allocations.
+
+---
+
+## `EricksonLopez.Outbox.Hosting.OutboxServiceCollectionExtensions.AddOutbox(IServiceCollection, Action<OutboxOptions>?)`
+
+### 1. Signature
+```csharp
+public static IServiceCollection AddOutbox(
+    this IServiceCollection services,
+    Action<OutboxOptions>? configure = null);
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `services` | `IServiceCollection` | Target dependency injection service collection. | Must be non-null (`ArgumentNullException`). | Required |
+| `configure` | `Action<OutboxOptions>?` | Optional configuration delegate for serializer, type resolver, storage, broker, and runtime options. | A valid serializer must be configured via `UseSerializer(...)` before startup validation runs (`OUTBOX005`). | `null` |
+
+### 3. Returns
+The same `IServiceCollection` instance for fluent chaining.
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown if `services` is `null`.
+- Startup validation (`OutboxStartupValidator`) fails fast if required serializer/storage dependencies are misconfigured (`OUTBOX005`).
+
+### 5. Remarks
+Idempotent (`TryAddSingleton`/`TryAddScoped`); safe to combine with `AddOutboxDispatcher()` or use standalone for producer-only API pods. Registers `IOutbox`, `ScopedOutboxCollector`, `IOutboxCollector`, `IOutboxPreCommitFlusher`, `IOutboxTransactionContextAccessor`, `IOutboxDispatchContextAccessor`, and `OutboxMetrics`.
+
+### 6. Basic Example
+```csharp
+using System.Text.Json.Serialization;
+using EricksonLopez.Outbox.Hosting;
+using EricksonLopez.Outbox.Serialization;
+using Microsoft.Extensions.DependencyInjection;
+
+public static void RegisterProducer(IServiceCollection services, JsonSerializerContext jsonCtx)
+{
+    services.AddOutbox(options =>
+    {
+        options.UseSerializer(new NativeAotJsonSerializer(jsonCtx));
+    });
+}
+```
+
+### 7. Advanced Example
+```csharp
+using System;
+using System.Text.Json.Serialization;
+using EricksonLopez.Outbox.Hosting;
+using EricksonLopez.Outbox.Retry;
+using EricksonLopez.Outbox.Serialization;
+using EricksonLopez.Outbox.Storage.PostgreSql;
+using Microsoft.Extensions.DependencyInjection;
+
+public static void RegisterFullStack(IServiceCollection services, JsonSerializerContext jsonCtx, string pgConn)
+{
+    services.AddOutbox(options =>
+    {
+        options.UseSerializer(new NativeAotJsonSerializer(jsonCtx));
+        options.UseRlsAwarePostgreSql(pgConn, pg => pg.EnableSessionContextPropagation = true);
+        options.ConfigureRuntimeOptions(rt =>
+        {
+            rt.DeleteOnDispatch = true;
+            rt.MaxPayloadSizeInBytes = 512 * 1024;
+        });
+    });
+    services.AddOutboxDispatcher(d => d.BatchSize = 200);
+}
+```
+
+### 8. Best Practices
+- Call `UseGeneratedTypes(MyJsonContext.Default)` inside `AddOutbox` to validate `[OutboxMessage]` coverage at startup.
+
+### 9. Performance Profile
+Zero runtime assembly scanning; `IBrokerSelector` and `IOutboxMessageTypeResolver` use frozen lookup tables.
+
+### 10. Common Errors
+- Omitting `UseSerializer(...)` triggers compile-time error `OUTBOX005`.
+
+### 11. When to Use
+Every producer or worker application consuming `EricksonLopez.Outbox`.
+
+### 12. When NOT to Use
+Do not call `AddOutboxDispatcher()` in serverless functions or producer-only APIs that should not run background polling threads.
+
+---
+
+## `EricksonLopez.Outbox.Persistence.IOutboxRepository.FetchPendingAsync(int, CancellationToken)`
+
+### 1. Signature
+```csharp
+ValueTask<IReadOnlyList<OutboxMessage>> FetchPendingAsync(
+    int batchSize,
+    CancellationToken cancellationToken = default);
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `batchSize` | `int` | Maximum number of `Pending` (`0`) or retry-eligible `Failed` (`3`) rows to claim atomically. | Must be strictly positive (`> 0`). | Required |
+| `cancellationToken` | `CancellationToken` | Cooperative cancellation token. | Propagated to the underlying ADO.NET / MongoDB command. | `default` |
+
+### 3. Returns
+`ValueTask<IReadOnlyList<OutboxMessage>>` containing claimed rows transitioned to `InFlight` (1) with incremented `FencingToken`.
+
+### 4. Exceptions & Failure Contracts
+- Provider database exceptions (`NpgsqlException`, `SqlException`, `SqliteException`, etc.) on transient connectivity failure, retried by `OutboxDispatcherOptions.DbRetryMaxAttempts`.
+
+### 5. Remarks
+Uses `FOR UPDATE SKIP LOCKED` (PostgreSQL, MySQL, MariaDB, Oracle), `WITH (UPDLOCK, READPAST)` (SQL Server), or atomic `FindOneAndUpdate` (MongoDB) for lock-free horizontal scaling.
+
+### 6. Basic Example
+```csharp
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox.Persistence;
+
+public static async Task<int> ClaimCountAsync(IOutboxRepository repo, CancellationToken ct)
+{
+    var batch = await repo.FetchPendingAsync(batchSize: 50, ct);
+    return batch.Count;
+}
+```
+
+### 7. Advanced Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Outbox.Persistence;
+
+public static async Task ClaimAndRenewAsync(IOutboxRepository repo, CancellationToken ct)
+{
+    var batch = await repo.FetchPendingAsync(batchSize: 100, ct);
+    if (batch.Count > 0)
+    {
+        await repo.RenewLeaseAsync(batch, TimeSpan.FromMinutes(2), ct);
+        await repo.MarkAsDispatchedAsync(batch, ct);
+    }
+}
+```
+
+### 8. Best Practices
+- Pair long-running dispatches with `RenewLeaseAsync` (enabled by default in `OutboxDispatcherOptions.EnableAutoLeaseRenewal`).
+
+### 9. Performance Profile
+Single atomic `CTE + UPDATE ... RETURNING` round-trip per batch; `O(batchSize)` memory.
+
+### 10. Common Errors
+- Configuring `batchSize <= 0` or exceeding database parameter limits.
+
+### 11. When to Use
+Dispatcher polling loops, `ManualOutboxDispatcher`, or custom worker hosts.
+
+### 12. When NOT to Use
+Do not call directly from request handlers; use `IOutbox.StoreAsync` for writes and `ManualOutboxDispatcher` for on-demand draining.
+
+---
+
+## `EricksonLopez.Outbox.DispatchResult` (`Ok`, `FailAndRetry`, `FailFatal`, `ThrowIfInvalid`)
+
+### 1. Signature
+```csharp
+public readonly record struct DispatchResult(
+    bool Success,
+    bool ShouldRetry,
+    Exception? Error,
+    bool IncrementRetryCount)
+{
     public static DispatchResult Ok();
-    public static DispatchResult FailAndRetry(Exception ex, bool incrementRetryCount = true);
+    public static DispatchResult FailAndRetry(Exception ex);
+    public static DispatchResult FailAndRetry(Exception ex, bool incrementRetryCount);
     public static DispatchResult FailFatal(Exception ex);
-    public static DispatchResult FailFatal(string errorMessage);
+    public static DispatchResult FailFatal(Guid messageId, int retryCount, string reason);
+    public static DispatchResult FailFatal(string reason);
+    public void ThrowIfInvalid();
 }
 ```
 
-### `IBrokerPublisher`
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `ex` | `Exception` | Transport or fatal exception describing the dispatch failure. | Must be non-null when calling `FailAndRetry(Exception)` or `FailFatal(Exception)`. | Required |
+| `incrementRetryCount` | `bool` | Controls whether the failure consumes an attempt from `MaxRetryCount`. | Set `false` for rate limiting (HTTP `429`) or open circuit breakers; `true` counts toward DLQ threshold. | `true` (overload without bool) |
+| `messageId` | `Guid` | Outbox message identifier embedded into `OutboxDispatchException` on fatal rejection. | Must identify the failing `OutboxMessage` (overload with `messageId`). | Required (overload) |
+| `retryCount` | `int` | Current attempt counter recorded in fatal failure diagnostics. | Must be non-negative (`>= 0`). | Required (overload) |
+| `reason` | `string` | Human-readable fatal failure reason recorded in DLQ diagnostics. | Must be non-empty when using string `FailFatal` factories. | Required (overload) |
 
-**Namespace:** `EricksonLopez.Outbox`
+### 3. Returns
+Immutable `DispatchResult` value representing the terminal outcome of `IBrokerPublisher.PublishRawAsync`.
 
-The minimal contract required by the Outbox dispatcher. All broker adapter packages implement this interface.
+### 4. Exceptions & Failure Contracts
+- `ThrowIfInvalid()`: Throws `InvalidOperationException` when a `DispatchResult` is in the invalid `default(DispatchResult)` state (`Success == false && ShouldRetry == false && Error == null`).
 
+### 5. Remarks
+Zero-allocation `readonly record struct`. Enforced at compile time by `OUTBOX012` so publishers never return `default`.
+
+### 6. Basic Example
 ```csharp
-public interface IBrokerPublisher
-{
-    // Called exclusively by the Outbox dispatcher. Works on pre-serialized payloads
-    // for NativeAOT compatibility — no runtime generics required.
-    ValueTask<DispatchResult> PublishRawAsync(
-        OutboxMessage message,
-        OutboxMessageMetadata metadata,
-        DispatchContext context);
+using System;
+using EricksonLopez.Outbox;
 
-    // Default Interface Method — returns the OpenTelemetry messaging.system tag for this broker.
-    // Override in your implementation (e.g., return "rabbitmq", "kafka", "azure_service_bus").
-    // Default fallback: "outbox".
-    string BrokerSystemName => Diagnostics.OutboxActivitySource.OutboxSystemName;
-}
+public static DispatchResult MapOutcome(bool ok, bool transient, Exception? ex)
+    => ok ? DispatchResult.Ok()
+     : transient ? DispatchResult.FailAndRetry(ex ?? new TimeoutException())
+     : DispatchResult.FailFatal(ex ?? new InvalidOperationException("Fatal"));
 ```
 
-> [!IMPORTANT]
-> **Do NOT throw exceptions** from `PublishRawAsync`. Catch all broker exceptions and map them to
-> `DispatchResult.FailAndRetry(ex)` (transient) or `DispatchResult.FailFatal(ex)` (unrecoverable).
-> Uncaught exceptions are treated as fatal by the dispatcher and will dead-letter the message.
-
-### `ITypedBrokerPublisher`
-
-**Namespace:** `EricksonLopez.Outbox`
-
-Extends `IBrokerPublisher` with strongly-typed publishing overloads. Implement this interface (**in addition to** `IBrokerPublisher`) if your broker adapter supports typed envelope publishing.
-
+### 7. Advanced Example
 ```csharp
-public interface ITypedBrokerPublisher : IBrokerPublisher
-{
-    // Publishes a single strongly-typed message envelope.
-    ValueTask<DispatchResult> PublishAsync<T>(
-        MessageEnvelope<T> message,
-        DispatchContext context) where T : notnull;
+using System;
+using EricksonLopez.Outbox;
 
-    // Publishes a batch of strongly-typed message envelopes.
-    ValueTask<IReadOnlyList<DispatchResult>> PublishBatchAsync<T>(
-        IReadOnlyList<MessageEnvelope<T>> messages,
-        DispatchContext context) where T : notnull;
-}
+public static DispatchResult HandleBrokerError(Guid msgId, int attempts, int httpStatus, Exception ex)
+    => httpStatus == 429 ? DispatchResult.FailAndRetry(ex, incrementRetryCount: false)
+     : httpStatus >= 500 ? DispatchResult.FailAndRetry(ex)
+     : DispatchResult.FailFatal(msgId, attempts, $"Rejected with status {httpStatus}");
 ```
+
+### 8. Best Practices
+- Use `FailAndRetry(ex, incrementRetryCount: false)` for 429 rate-limits or open circuit breakers.
+
+### 9. Performance Profile
+`0 B` heap allocation on `Ok()` (value type).
+
+### 10. Common Errors
+- Returning `default(DispatchResult)` triggers `OUTBOX012` and dead-letters messages without error details.
+
+### 11. When to Use
+Every `IBrokerPublisher` and `ITypedBrokerPublisher` implementation.
+
+### 12. When NOT to Use
+Never throw raw exceptions from `PublishRawAsync` to signal broker failures—always return a `DispatchResult` factory value.
 
 ---
 
-## 5. Inbox & Idempotency API
+## `EricksonLopez.Outbox.OpenTelemetry.OutboxW3CTracePropagator`
 
-### `IInboxIdempotencyChecker`
-
-**Namespace:** `EricksonLopez.Outbox.Idempotency`
-
+### 1. Signature
 ```csharp
-public interface IInboxIdempotencyChecker
+public static class OutboxW3CTracePropagator
 {
-    // Returns true if the message should be processed (idempotency record inserted successfully).
-    // Returns false if the message was already processed (duplicate detected).
-    Task<bool> ShouldProcessAsync(
+    public const string TraceParentHeader = "traceparent";
+    public const string TraceStateHeader = "tracestate";
+    public const string BaggageHeader = "baggage";
+
+    public static void InjectTraceHeaders(IDictionary<string, string> headers, Activity? activity = null);
+    public static bool TryExtractTraceContext(
+        IReadOnlyDictionary<string, string>? headers,
+        out ActivityContext parentContext,
+        out IReadOnlyList<KeyValuePair<string, string?>> baggage);
+    public static Activity? StartConsumerActivity(
+        string messageType,
         string messageId,
-        string consumerId,
-        IOutboxTransactionContext transaction,
+        IReadOnlyDictionary<string, string>? headers = null,
+        string? correlationId = null,
+        string? brokerSystemName = null);
+}
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `headers` | `IDictionary<string, string>` / `IReadOnlyDictionary<string, string>?` | Message header map carrying W3C `traceparent`, `tracestate`, and `baggage`. | Non-null required for `InjectTraceHeaders`; `null` or empty tolerated in `TryExtractTraceContext` and `StartConsumerActivity`. | Required / `null` |
+| `activity` | `Activity?` | Optional source activity whose W3C trace context is injected. | Falls back to `Activity.Current` when `null`. | `null` |
+| `messageType` | `string` | Event type name tagged onto the started consumer `Activity`. | Must not be null or whitespace (`ArgumentException`) in `StartConsumerActivity`. | Required |
+| `messageId` | `string` | Unique message identifier tagged onto the started consumer `Activity`. | Must not be null or whitespace (`ArgumentException`) in `StartConsumerActivity`. | Required |
+| `correlationId` | `string?` | Optional correlation identifier attached as a span tag. | Recorded only when non-null. | `null` |
+| `brokerSystemName` | `string?` | Optional messaging system tag (e.g., `"kafka"`, `"rabbitmq"`). | Defaults to `"outbox"` semantics when omitted. | `null` |
+
+### 3. Returns
+`StartConsumerActivity` returns a caller-owned `Activity?` (`ActivityKind.Consumer`), or `null` if no listener is sampling.
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown when `headers` is `null` in `InjectTraceHeaders`.
+- `ArgumentException`: Thrown when `messageType` or `messageId` is null/whitespace in `StartConsumerActivity`.
+
+### 5. Remarks
+Pure BCL `System.Diagnostics.Activity` W3C propagation—zero reflection, Native AOT compatible. Always wrap the returned `Activity?` in `using`.
+
+### 6. Basic Example
+```csharp
+using System.Collections.Generic;
+using EricksonLopez.Outbox.OpenTelemetry;
+
+public static void PropagateTrace(IDictionary<string, string> headers)
+{
+    OutboxW3CTracePropagator.InjectTraceHeaders(headers);
+    _ = OutboxW3CTracePropagator.TryExtractTraceContext((IReadOnlyDictionary<string, string>)headers, out _, out _);
+}
+```
+
+### 7. Advanced Example
+```csharp
+using System.Collections.Generic;
+using EricksonLopez.Outbox.OpenTelemetry;
+
+public static void TraceConsumer(string msgType, string msgId, IReadOnlyDictionary<string, string> headers)
+{
+    using var activity = OutboxW3CTracePropagator.StartConsumerActivity(
+        msgType, msgId, headers, correlationId: "corr-1", brokerSystemName: "kafka");
+}
+```
+
+### 8. Best Practices
+- Always dispose the `Activity?` returned by `StartConsumerActivity` with `using` so spans stop deterministically.
+
+### 9. Performance Profile
+Zero allocations when no `ActivityListener` is sampling (`StartActivity` returns `null`).
+
+### 10. Common Errors
+- Forgetting `using` on `StartConsumerActivity`, causing `Activity.Current` leaks across async continuations.
+
+### 11. When to Use
+Distributed tracing across async Outbox publication and Inbox consumer boundaries.
+
+### 12. When NOT to Use
+Do not duplicate spans manually if your broker client already injects/extracts identical W3C headers on the same hop.
+
+---
+
+## `EricksonLopez.Inbox.IInboxStore` (`TryClaimAsync`, `CompleteAsync`, `ReleaseAsync`, `HasBeenProcessedAsync`, `PurgeExpiredEntriesAsync`)
+
+### 1. Signature
+```csharp
+public interface IInboxStore
+{
+    ValueTask<InboxClaimResult> TryClaimAsync(
+        IInboxEntry entry,
+        TimeSpan leaseDuration,
+        IInboxTransactionContext? transaction = null,
         CancellationToken cancellationToken = default);
 
-    // Returns true if the message has already been processed and should be SKIPPED.
-    // Returns false if the message is new and should be processed.
-    // consumerId defaults to OutboxConstants.DispatcherConsumerId for internal dispatcher use.
-    // Always provide a unique, stable consumer-specific ID from user-facing consumers.
-    Task<bool> ShouldSkipAsync(
-        Guid messageId,
-        IOutboxTransactionContext transaction,
-        string consumerId = OutboxConstants.DispatcherConsumerId,
+    ValueTask<bool> CompleteAsync(
+        string messageId,
+        string consumerName,
+        IInboxTransactionContext? transaction = null,
+        CancellationToken cancellationToken = default);
+
+    ValueTask<bool> ReleaseAsync(
+        string messageId,
+        string consumerName,
+        IInboxTransactionContext? transaction = null,
+        CancellationToken cancellationToken = default);
+
+    ValueTask<bool> HasBeenProcessedAsync(
+        string messageId,
+        string consumerName,
+        CancellationToken cancellationToken = default);
+
+    ValueTask<int> PurgeExpiredEntriesAsync(
+        DateTimeOffset olderThan,
         CancellationToken cancellationToken = default);
 }
 ```
 
-> [!WARNING]
-> Both methods return `Task<bool>`, **not** `ValueTask<bool>`. The return type is intentionally `Task`
-> because the underlying database operation involves I/O that cannot be completed synchronously.
-> Note also that `ShouldSkipAsync` takes a `Guid messageId`, not a `string`.
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `entry` | `IInboxEntry` | Immutable `InboxEntry(messageId, consumerName, processedAt)` describing the incoming claim. | Must be non-null with non-empty `MessageId` and `ConsumerName`. | Required |
+| `leaseDuration` | `TimeSpan` | Duration for `locked_until` before an abandoned `InProgress` claim may be stolen by another worker. | Must be positive (`> TimeSpan.Zero`). | Required |
+| `messageId` | `string` | Unique inbound message identifier for completion/release/check operations. | Must be non-null and non-empty. | Required |
+| `consumerName` | `string` | Logical consumer identifier scoping deduplication per handler. | Must be non-null and non-empty. | Required |
+| `transaction` | `IInboxTransactionContext?` | Optional relational transaction (`tx.ToInboxContext()`) for atomic side-effect + completion commits. | Must belong to an open connection matching the inbox store when non-null. | `null` |
+| `olderThan` | `DateTimeOffset` | Cutoff timestamp for batched deletion of `Completed` entries. | Only expired `Completed` rows older than `olderThan` are purged. | Required |
+| `cancellationToken` | `CancellationToken` | Cooperative cancellation token. | Propagated to the store command. | `default` |
 
----
+### 3. Returns
+- `TryClaimAsync`: `InboxClaimResult.Claimed`, `AlreadyInProgress`, or `AlreadyCompleted`.
+- `CompleteAsync` / `ReleaseAsync` / `HasBeenProcessedAsync`: `bool`.
+- `PurgeExpiredEntriesAsync`: `int` count of purged rows.
 
-## 6. Testing & In-Memory Verification API
+### 4. Exceptions & Failure Contracts
+- Guard exceptions on null/empty `messageId` or `consumerName`.
+- When wrapped by `DefaultInboxConsumerFilter` / `IdempotencyChecker`, `InboxClaimResult.AlreadyInProgress` throws `InboxMessageInProgressException` so brokers NACK/requeue rather than ACKing prematurely.
 
-### `InMemoryOutboxStore`
+### 5. Remarks
+Implemented across 7 database backends (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `EntityFrameworkCore`) plus `InMemoryInboxStore`. Each relational backend enforces single-roundtrip atomic claim/steal semantics.
 
-**Namespace:** `EricksonLopez.Outbox.Testing`
-
-Provides a complete, in-memory implementation of `IOutbox` for unit and integration testing without database dependencies.
-
+### 6. Basic Example
 ```csharp
-public sealed class InMemoryOutboxStore : IOutbox
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
+
+public static async Task ProcessWithInboxAsync(IInboxStore store, string msgId, CancellationToken ct)
 {
-    // Retrieve all messages stored of type TMessage.
-    public IReadOnlyList<TMessage> GetPublishedMessages<TMessage>() where TMessage : notnull;
-
-    // Reset all stored messages (use between tests).
-    public void Reset();
-
-    // Fluent builder — same API as production IOutbox.
-    public OutboxMessageBuilder<TMessage> Publish<TMessage>(TMessage message) where TMessage : notnull;
+    var claim = await store.TryClaimAsync(new InboxEntry(msgId, "billing", DateTimeOffset.UtcNow), TimeSpan.FromMinutes(5), null, ct);
+    if (claim != InboxClaimResult.Claimed) return;
+    await store.CompleteAsync(msgId, "billing", null, ct);
 }
 ```
 
-#### Assertion Extensions (`TestingOutboxExtensions`):
-- `store.ShouldHavePublished<T>()`
-- `store.ShouldHavePublished<T>(predicate)`
-- `store.ShouldHavePublishedOnce<T>()`
-- `store.ShouldHavePublishedTimes<T>(n)`
-- `store.ShouldNotHavePublished<T>()`
-
-> [!NOTE]
-> `InMemoryOutboxStore` does **not** expose a `PublishedMessages` property returning `IReadOnlyList<object>`.
-> Use the generic `GetPublishedMessages<TMessage>()` method to retrieve typed messages.
-
----
-
-## 7. Persistence Administration API (`IOutboxRepository`)
-
-**Namespace:** `EricksonLopez.Outbox.Persistence`
-
-Key administrative methods available on `IOutboxRepository`:
-
-| Method | DIM? | Description |
-|---|---|---|
-| `GetPendingCountAsync(ct)` | No | Approximate count of messages in **Pending (0) or Failed (3)** state. Used for metrics and monitoring. Uses catalog estimate for large tables in PostgreSQL. |
-| `GetMessageAsync(Guid id, ct)` | Yes | Look up a single message by ID (any state). Throws `NotSupportedException` if not overridden. |
-| `GetMessageAsync(Guid id, DateTimeOffset createdAtHint, ct)` | Yes | Same as above with PostgreSQL partition pruning hint. |
-| `PurgeDispatchedMessagesAsync(DateTimeOffset cutoff, int batchSize, ct)` | No | Deletes dispatched messages older than cutoff. **Only effective when `DeleteOnDispatch = false`.** |
-
-> [!NOTE]
-> **DIM** = Default Interface Method. The method has a default implementation on the interface that throws `NotSupportedException`. Concrete storage implementations may override it.
-
----
-
-## 8. `Publisher` Struct
-
-**Namespace:** `EricksonLopez.Outbox`  
-**Type:** `readonly record struct`
-
-Lightweight identity for a logical publisher node in multi-instance or multi-publisher topologies.
-
+### 7. Advanced Example
 ```csharp
-public readonly record struct Publisher
-{
-    public string Id { get; }           // Unique ID (Guid, format "N" — no dashes)
-    public string Name { get; }         // Human-readable node name
-    public DateTimeOffset RegisteredAt { get; }  // Timestamp when Create() was called
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
+using EricksonLopez.Inbox.Persistence;
 
-    public static Publisher Create(string name); // Auto-generates a unique Id + RegisteredAt = UtcNow
-    public static Publisher None { get; }        // Null-object: Id = "0...0", Name = "none"
+public static async Task ProcessTransactionalAsync(IInboxStore store, string msgId, IInboxTransactionContext tx, CancellationToken ct)
+{
+    var claim = await store.TryClaimAsync(new InboxEntry(msgId, "orders", DateTimeOffset.UtcNow), TimeSpan.FromMinutes(2), tx, ct);
+    if (claim == InboxClaimResult.AlreadyInProgress) throw new InboxMessageInProgressException(msgId, "orders");
+    if (claim == InboxClaimResult.AlreadyCompleted) return;
+    try
+    {
+        await store.CompleteAsync(msgId, "orders", tx, ct);
+    }
+    catch
+    {
+        await store.ReleaseAsync(msgId, "orders", tx, ct);
+        throw;
+    }
 }
 ```
 
----
+### 8. Best Practices
+- Prefer `IInboxConsumerFilter` / `IIdempotencyChecker` for automatic `TryClaim` -> `Complete` / `Release` lifecycle management.
 
-## 9. Multi-Tenancy Interfaces
+### 9. Performance Profile
+Single SQL statement per phase (`ON CONFLICT DO UPDATE` / `MERGE` / `INSERT IGNORE`); batched `PurgeExpiredEntriesAsync` avoids lock escalation.
 
-**Namespace:** `EricksonLopez.Outbox.MultiTenancy`
+### 10. Common Errors
+- Returning `true`/ACKing to a message broker on `AlreadyInProgress`, which drops messages if the active worker crashes before completion.
 
-Both interfaces are opt-in extension points resolved via DI. Neither is registered automatically.
+### 11. When to Use
+Every consumer handling At-Least-Once messages or HTTP `Idempotency-Key` endpoints.
 
-### `ITenantBrokerRouter`
-
-```csharp
-public interface ITenantBrokerRouter
-{
-    // Resolves the final topic/queue destination for a given tenant.
-    // Returns baseDestination if tenantId is null (no tenant context).
-    string ResolveDestination(string? tenantId, string baseDestination, string messageType);
-}
-```
-
-### `ITenantConnectionResolver`
-
-```csharp
-public interface ITenantConnectionResolver
-{
-    // Resolves the DB connection string for the specified tenant.
-    ValueTask<string> ResolveConnectionStringAsync(string tenantId, CancellationToken ct = default);
-}
-```
-
-The `x-tenant-id` header (set via `OutboxMessageBuilder.WithTenantId()`) is the contract between the producer and `ITenantBrokerRouter`. The header value is passed as the `tenantId` parameter to `ResolveDestination()`.
+### 12. When NOT to Use
+Do not use `IInboxStore` on producer-side outbox storage—use `IOutbox` and `IOutboxRepository`.
 
 ---
 
-## 10. Delayed Delivery (`deliver_at`)
+## `EricksonLopez.Inbox.IInboxDeadLetterStore` (`RecordDeadLetterAsync`, `ReplayAsync`, `ReplayBatchAsync`, `PurgeAsync`, `GetMetricsAsync`)
 
-The Outbox supports deferred message delivery via the `deliver_at` database column. This is **not** a scheduler — it is a visibility timeout mechanism. The dispatcher polls only messages where `deliver_at IS NULL OR deliver_at <= NOW()`.
-
-**API surface for setting `deliver_at`:**
-
+### 1. Signature
 ```csharp
-// Via the fluent builder:
-await outbox.Publish(@event)
-    .WithDelay(TimeSpan.FromMinutes(30))          // deliver_at = UtcNow + 30 min
-    .WithTransaction(tx.ToOutboxContext())
-    .StoreAsync(ct);
-
-await outbox.Publish(@event)
-    .WithDeliverAt(DateTimeOffset.UtcNow.AddHours(2))  // explicit absolute timestamp
-    .WithTransaction(tx.ToOutboxContext())
-    .StoreAsync(ct);
-
-// Via the explicit overload:
-await outbox.StoreAsync(
-    @event,
-    tx.ToOutboxContext(),
-    metadata,
-    deliverAt: DateTimeOffset.UtcNow.AddMinutes(15),
-    ct);
+public interface IInboxDeadLetterStore
+{
+    ValueTask RecordDeadLetterAsync(InboxDeadLetterEntry entry, CancellationToken cancellationToken = default);
+    ValueTask<IReadOnlyList<InboxDeadLetterEntry>> GetDeadLettersAsync(int limit = 100, int offset = 0, string? messageType = null, CancellationToken cancellationToken = default);
+    ValueTask<InboxDeadLetterEntry?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    ValueTask<bool> ReplayAsync(Guid id, CancellationToken cancellationToken = default);
+    ValueTask<int> ReplayBatchAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default);
+    ValueTask<int> PurgeAsync(DateTimeOffset? failedBefore = null, string? messageType = null, CancellationToken cancellationToken = default);
+    ValueTask<InboxDeadLetterMetrics> GetMetricsAsync(CancellationToken cancellationToken = default);
+}
 ```
 
-> [!NOTE]
-> See [ADR-025](adr/025-no-scheduler.md) — the Outbox is not a scheduler. For recurring jobs,
-> use Hangfire, Quartz.NET, or NCronJob to enqueue outbox messages at the appropriate time.
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `entry` | `InboxDeadLetterEntry` | Quarantined consumer payload, error diagnostics, retry count, and optional `TenantId` / `CompanyId`. | Must be non-null with valid payload and metadata (`RecordDeadLetterAsync`). | Required |
+| `limit` | `int` | Maximum dead-letter entries returned per page (`GetDeadLettersAsync`). | Must be positive (`> 0`). | `100` |
+| `offset` | `int` | Zero-based pagination offset (`GetDeadLettersAsync`). | Must be non-negative (`>= 0`). | `0` |
+| `id` | `Guid` | Dead-letter entry identifier to inspect (`GetByIdAsync`) or replay (`ReplayAsync`). | Must identify the target row in `inbox_dead_letters`. | Required |
+| `ids` | `IReadOnlyCollection<Guid>` | Batch of dead-letter identifiers to replay atomically (`ReplayBatchAsync`). | Must be non-null. | Required |
+| `failedBefore` | `DateTimeOffset?` | Optional upper timestamp filter for `PurgeAsync`. | When `null`, matches entries regardless of failure timestamp. | `null` |
+| `messageType` | `string?` | Optional message type filter for `GetDeadLettersAsync` / `PurgeAsync`. | When `null`, matches all message types. | `null` |
+| `cancellationToken` | `CancellationToken` | Cooperative cancellation token. | Propagated to underlying storage calls. | `default` |
+
+### 3. Returns
+`ValueTask` / `ValueTask<bool>` / `ValueTask<int>` / `ValueTask<InboxDeadLetterMetrics>` depending on the administrative operation.
+
+### 4. Exceptions & Failure Contracts
+- Validates non-null `entry` / `ids` and safe SQL identifiers (`^[a-zA-Z0-9_]+$`).
+
+### 5. Remarks
+Implemented by `PostgreSqlInboxDeadLetterStore` (with PostgreSQL Row-Level Security policies via `BuildRlsDeadLetterTableDdl`) and `InMemoryInboxDeadLetterStore`.
+
+### 6. Basic Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
+using EricksonLopez.Inbox.Storage;
+
+public static async Task ReplayInboxDlqAsync(CancellationToken ct)
+{
+    IInboxDeadLetterStore store = new InMemoryInboxDeadLetterStore();
+    var id = Guid.NewGuid();
+    await store.RecordDeadLetterAsync(new InboxDeadLetterEntry(id, "order.created.v1", "{}", DateTimeOffset.UtcNow, 3, DateTimeOffset.UtcNow, "Timeout"), ct);
+    await store.ReplayAsync(id, ct);
+}
+```
+
+### 7. Advanced Example
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
+
+public static async Task<InboxDeadLetterMetrics> AuditAndPurgeAsync(IInboxDeadLetterStore store, CancellationToken ct)
+{
+    var metrics = await store.GetMetricsAsync(ct);
+    await store.PurgeAsync(DateTimeOffset.UtcNow.AddDays(-30), messageType: null, ct);
+    return metrics;
+}
+```
+
+### 8. Best Practices
+- Monitor `GetMetricsAsync().DeadLetterCount` and `OldestDeadLetterAt` via operational dashboards.
+
+### 9. Performance Profile
+Atomic PostgreSQL CTE replay (`BuildReplaySingleSql()`) executes in a single database round-trip.
+
+### 10. Common Errors
+- Replaying without fixing the downstream root cause, causing immediate re-quarantine.
+
+### 11. When to Use
+Consumer-side poison-message inspection, RLS-isolated multi-tenant DLQ administration, and replay tooling.
+
+### 12. When NOT to Use
+Do not confuse with `IDeadLetterRepository`, which stores **producer/dispatcher-side** outbox dead letters.
+
+---
+
+## `EricksonLopez.Inbox.AspNetCore.InboxAspNetCoreExtensions.RequireIdempotency`
+
+### 1. Signature
+```csharp
+public static RouteHandlerBuilder RequireIdempotency(
+    this RouteHandlerBuilder builder,
+    string headerName = "Idempotency-Key");
+
+public static RouteGroupBuilder RequireIdempotency(
+    this RouteGroupBuilder builder,
+    string headerName = "Idempotency-Key");
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `builder` | `RouteHandlerBuilder` / `RouteGroupBuilder` | Minimal API route handler or route group builder to protect with two-phase idempotency. | Must be non-null (`ArgumentNullException`). | Required |
+| `headerName` | `string` | HTTP request header name carrying the caller-supplied idempotency key. | Must be non-empty when overriding the RFC-style header name. | `"Idempotency-Key"` |
+
+### 3. Returns
+The original `RouteHandlerBuilder` or `RouteGroupBuilder` for fluent Minimal API chaining.
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown when `builder` is `null`.
+- Runtime endpoint filter returns `409 Conflict` when a concurrent request with the same key holds an active lease (`AlreadyInProgress`), or replays stored idempotency state on `AlreadyCompleted`.
+
+### 5. Remarks
+Wraps requests with `IdempotentEndpointFilter` backed by the configured `IInboxStore` / `IInboxConsumerFilter`.
+
+---
+
+## `EricksonLopez.Inbox.Events.EventInboxServiceCollectionExtensions.AddIdempotentEventHandler<TEvent, THandler>`
+
+### 1. Signature
+```csharp
+public static IServiceCollection AddIdempotentEventHandler<TEvent, THandler>(
+    this IServiceCollection services,
+    string? consumerName = null)
+    where TEvent : class, IEvent
+    where THandler : class, IEventHandler<TEvent>;
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `services` | `IServiceCollection` | Target dependency injection container. | Must be non-null (`ArgumentNullException`). | Required |
+| `consumerName` | `string?` | Optional logical consumer identifier used to scope deduplication per handler. | Defaults to the handler type name when `null`. | `null` |
+
+### 3. Returns
+The configured `IServiceCollection` instance for fluent chaining.
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown when `services` is `null`.
+
+### 5. Remarks
+Decorates `IEventHandler<TEvent>` with `IdempotentEventHandler<TEvent>` (AOT-friendly via `[DynamicallyAccessedMembers(PublicConstructors)]`).
+
+---
+
+## `EricksonLopez.Inbox.PostgreSql.PostgreSqlInboxServiceCollectionExtensions.AddPostgreSqlInbox`
+
+### 1. Signature
+```csharp
+public static IServiceCollection AddPostgreSqlInbox(
+    this IServiceCollection services,
+    Action<PostgreSqlInboxOptions>? configure = null);
+```
+
+### 2. Parameters
+| Parameter | Type | Description | Invariants / Constraints | Default |
+|---|---|---|---|---|
+| `services` | `IServiceCollection` | Target dependency injection container. | Must be non-null (`ArgumentNullException`). | Required |
+| `configure` | `Action<PostgreSqlInboxOptions>?` | Optional configuration delegate for connection string, table names, schema, and PostgreSQL RLS options. | When `null`, binds default `PostgreSqlInboxOptions`. | `null` |
+
+### 3. Returns
+The configured `IServiceCollection` instance registering `PostgreSqlInboxStore` (`IInboxStore`) and `PostgreSqlInboxDeadLetterStore` (`IInboxDeadLetterStore`).
+
+### 4. Exceptions & Failure Contracts
+- `ArgumentNullException`: Thrown when `services` is `null`.
+
+### 5. Remarks
+Atomic single-roundtrip `INSERT ... ON CONFLICT DO UPDATE` claim/steal semantics with shared-schema PostgreSQL Row-Level Security support.
+
+---
+
+## Satellite Storage, Broker, Serialization & Integration Reference
+
+The table below maps the remaining `EricksonLopez.Inbox.*` and `EricksonLopez.Outbox.*` packages to their primary entry-point types. Full signature and overload coverage for all 44 packages is indexed in [`docs/showcase/api-inventory.md`](showcase/api-inventory.md).
+
+| Package | Primary Entry-Point Types |
+|---|---|
+| `EricksonLopez.Inbox.SqlServer` | `SqlServerInboxServiceCollectionExtensions` |
+| `EricksonLopez.Inbox.MySql` | `MySqlInboxServiceCollectionExtensions` |
+| `EricksonLopez.Inbox.MariaDb` | `MariaDbInboxServiceCollectionExtensions` |
+| `EricksonLopez.Inbox.Oracle` | `OracleInboxServiceCollectionExtensions` |
+| `EricksonLopez.Inbox.Sqlite` | `SqliteInboxServiceCollectionExtensions` |
+| `EricksonLopez.Inbox.EntityFrameworkCore` | `EntityFrameworkCoreInboxServiceCollectionExtensions`, `InboxModelBuilderExtensions` |
+| `EricksonLopez.Outbox.EntityFrameworkCore` | `OutboxModelBuilderExtensions` |
+| `EricksonLopez.Outbox.Events` | `EventsOutboxServiceCollectionExtensions`, `OutboxCloudEventBridgeExtensions` |
+| `EricksonLopez.Outbox.Storage.PostgreSql` | `PostgreSqlOutboxSetup`, `PostgreSqlOutboxRepository`, `PostgreSqlDeadLetterRepository`, `RlsAwarePostgreSqlOutboxStorage` |
+| `EricksonLopez.Outbox.Storage.SqlServer` | `SqlServerOutboxSetup`, `SqlServerOutboxRepository`, `SqlServerDeadLetterRepository` |
+| `EricksonLopez.Outbox.Storage.MySql` | `MySqlOutboxSetup`, `MySqlOutboxRepository`, `MySqlDeadLetterRepository` |
+| `EricksonLopez.Outbox.Storage.MariaDb` | `MariaDbOutboxSetup`, `MariaDbOutboxRepository`, `MariaDbDeadLetterRepository` |
+| `EricksonLopez.Outbox.Storage.Oracle` | `OracleOutboxSetup`, `OracleOutboxRepository`, `OracleDeadLetterRepository` |
+| `EricksonLopez.Outbox.Storage.Sqlite` | `SqliteOutboxSetup`, `SqliteOutboxRepository`, `SqliteDeadLetterRepository` |
+| `EricksonLopez.Outbox.Storage.MongoDb` | `MongoDbOutboxExtensions`, `MongoDbOutboxRepository`, `MongoDbDeadLetterRepository` |
+| `EricksonLopez.Outbox.Brokers.RabbitMQ` | `RabbitMQBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.Kafka` | `KafkaBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.AzureServiceBus` | `AzureServiceBusBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.AzureEventHubs` | `AzureEventHubsBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.AwsSqs` | `AwsSqsBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.GooglePubSub` | `GooglePubSubBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.Nats` | `NatsBrokerPublisher` |
+| `EricksonLopez.Outbox.Brokers.RedisStreams` | `RedisStreamsBrokerPublisher` |
+| `EricksonLopez.Outbox.MassTransit` | `MassTransitOutboxServiceCollectionExtensions` |
+| `EricksonLopez.Outbox.Mediator` | `OutboxMediatorServiceCollectionExtensions` |
+| `EricksonLopez.Outbox.MediatR` | `OutboxMediatRServiceCollectionExtensions` |
+| `EricksonLopez.Outbox.NServiceBus` | `NServiceBusOutboxExtensions` |
+| `EricksonLopez.Outbox.Rebus` | `RebusOutboxConfigurationExtensions` |
+| `EricksonLopez.Outbox.Brighter` | `BrighterOutboxServiceCollectionExtensions` |
+| `EricksonLopez.Outbox.Dapr` | `DaprOutboxExtensions` |
+| `EricksonLopez.Outbox.Serialization.MessagePack` | `MessagePackOutboxSerializationExtensions` |
+| `EricksonLopez.Outbox.Serialization.Protobuf` | `ProtobufOutboxSerializationExtensions` |
+| `EricksonLopez.Outbox.Aspire` | `OutboxAspireExtensions` |
+| `EricksonLopez.Outbox.Testing` | `TestingOutboxExtensions` |

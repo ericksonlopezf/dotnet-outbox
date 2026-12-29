@@ -4,7 +4,7 @@
   <PropertyGroup>
     <Description>SQLite storage provider for EricksonLopez.Outbox. Enables reliable, high-performance, Zero-Reflection, NativeAOT-ready outbox pattern implementation using SQLite.</Description>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;sqlite;embedded-database;persistence;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 

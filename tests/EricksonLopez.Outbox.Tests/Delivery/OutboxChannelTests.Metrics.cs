@@ -9,7 +9,6 @@ using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Diagnostics;
 using EricksonLopez.Outbox.Dispatcher;
 using EricksonLopez.Outbox.Persistence;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;

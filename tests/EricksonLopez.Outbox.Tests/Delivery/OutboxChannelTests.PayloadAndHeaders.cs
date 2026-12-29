@@ -13,7 +13,6 @@ using EricksonLopez.Outbox.Dispatcher;
 using EricksonLopez.Outbox.Persistence;
 using EricksonLopez.Outbox.Serialization;
 using EricksonLopez.Outbox.Tests.Infrastructure;
-using EricksonLopez.Result;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;

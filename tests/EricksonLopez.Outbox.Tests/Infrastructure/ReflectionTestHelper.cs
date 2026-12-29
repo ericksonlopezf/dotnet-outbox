@@ -4,17 +4,11 @@ using System.Reflection;
 
 namespace EricksonLopez.Outbox.Tests.Infrastructure;
 
-/// <summary>
-/// Provides safe reflection utilities for white-box testing of internal/private members with descriptive exception messages.
-/// </summary>
 internal static class ReflectionTestHelper
 {
     private const BindingFlags DefaultInstanceFlags = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
     private const BindingFlags DefaultStaticFlags = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
 
-    /// <summary>
-    /// Retrieves a non-public instance or static field, throwing a descriptive <see cref="InvalidOperationException"/> if not found.
-    /// </summary>
     public static FieldInfo GetFieldOrThrow(Type type, string fieldName, BindingFlags flags = DefaultInstanceFlags)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -31,9 +25,6 @@ internal static class ReflectionTestHelper
         return field;
     }
 
-    /// <summary>
-    /// Gets the value of a non-public instance field safely.
-    /// </summary>
     public static T GetFieldValue<T>(object instance, string fieldName)
     {
         ArgumentNullException.ThrowIfNull(instance);
@@ -42,9 +33,6 @@ internal static class ReflectionTestHelper
         return (T)value!;
     }
 
-    /// <summary>
-    /// Sets the value of a non-public instance field safely.
-    /// </summary>
     public static void SetFieldValue(object instance, string fieldName, object? value)
     {
         ArgumentNullException.ThrowIfNull(instance);
@@ -52,9 +40,6 @@ internal static class ReflectionTestHelper
         field.SetValue(instance, value);
     }
 
-    /// <summary>
-    /// Retrieves a non-public instance or static method, throwing a descriptive <see cref="InvalidOperationException"/> if not found.
-    /// </summary>
     public static MethodInfo GetMethodOrThrow(Type type, string methodName, BindingFlags flags = DefaultInstanceFlags)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -71,9 +56,6 @@ internal static class ReflectionTestHelper
         return method;
     }
 
-    /// <summary>
-    /// Retrieves a non-public nested type, throwing a descriptive <see cref="InvalidOperationException"/> if not found.
-    /// </summary>
     public static Type GetNestedTypeOrThrow(Type declaringType, string nestedTypeName, BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Public)
     {
         ArgumentNullException.ThrowIfNull(declaringType);

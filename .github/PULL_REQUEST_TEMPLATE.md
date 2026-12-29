@@ -14,14 +14,14 @@ Brief description of the changes in this PR.
 
 ## Affected Package(s)
 
-- [ ] `EricksonLopez.Outbox` / `EricksonLopez.Outbox.Abstractions`
-- [ ] `EricksonLopez.Inbox` / `EricksonLopez.Inbox.Abstractions` / `EricksonLopez.Outbox.Inbox`
-- [ ] `EricksonLopez.Outbox.Events` / `EricksonLopez.Outbox.Inbox.Events`
-- [ ] `EricksonLopez.Outbox.Inbox.AspNetCore`
-- [ ] `EricksonLopez.Outbox.EntityFrameworkCore`
-- [ ] Storage Providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `MongoDb`)
+- [ ] `EricksonLopez.Outbox` / `EricksonLopez.Outbox.Abstractions` / `EricksonLopez.Outbox.Testing`
+- [ ] `EricksonLopez.Inbox` / `EricksonLopez.Inbox.Abstractions`
+- [ ] `EricksonLopez.Outbox.Events` / `EricksonLopez.Inbox.Events`
+- [ ] `EricksonLopez.Inbox.AspNetCore`
+- [ ] `EricksonLopez.Outbox.EntityFrameworkCore` / `EricksonLopez.Inbox.EntityFrameworkCore`
+- [ ] Outbox & Inbox Storage Providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `MongoDb`)
 - [ ] Broker Publishers (`RabbitMQ`, `Kafka`, `AzureServiceBus`, `AzureEventHubs`, `AwsSqs`, `GooglePubSub`, `Nats`, `RedisStreams`)
-- [ ] Framework Integrations (`MassTransit`, `Mediator`, `MediatR`, `NServiceBus`, `Rebus`, `Brighter`, `Dapr`, `Aspire`)
+- [ ] Framework Integrations & Telemetry (`MassTransit`, `Mediator`, `MediatR`, `NServiceBus`, `Rebus`, `Brighter`, `Dapr`, `Aspire`, `OpenTelemetry`)
 - [ ] Serializers (`Serialization.MessagePack`, `Serialization.Protobuf`)
 - [ ] Tooling (`SourceGenerators`, `Analyzers`)
 - [ ] Benchmarks / Sample (`Sample.OrderService`) / Tests

@@ -132,7 +132,8 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingIdCodeFixProvider());
 
-        newCode.Should().Contain("public Guid Id { get; } = Guid.NewGuid();");
+        newCode.Should().Contain("public class MyMessage {\r\n    public Guid Id { get; } = Guid.NewGuid();");
+        newCode.Should().NotContain("public class Usage {\r\n    public Guid Id");
     }
 
     [Fact]
@@ -155,7 +156,8 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingAliasCodeFixProvider());
 
-        newCode.Should().Contain("[EricksonLopez.Outbox.Contracts.OutboxMessage(\"usage\")]");
+        newCode.Should().Contain("[EricksonLopez.Outbox.Contracts.OutboxMessage(\"my.message\")]");
+        newCode.Should().NotContain("OutboxMessage(\"usage\")");
     }
 
     [Fact]
@@ -194,7 +196,22 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingInboxConsumerCodeFixProvider());
 
-        newCode.Should().Contain("[EricksonLopez.Outbox.Contracts.InboxConsumer]");
+        newCode.Should().Contain("[EricksonLopez.Inbox.InboxConsumer]");
+
+        _ = typeof(EricksonLopez.Inbox.InboxConsumerAttribute).Assembly;
+        var references = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(a => !a.IsDynamic && !string.IsNullOrWhiteSpace(a.Location))
+            .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location))
+            .ToList();
+        using var verifyWorkspace = new AdhocWorkspace();
+        var verifyProject = verifyWorkspace.AddProject("VerifyProj", LanguageNames.CSharp)
+            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .AddMetadataReferences(references);
+        var verifyDoc = verifyProject.AddDocument("Fixed.cs", newCode);
+        var verifyComp = await verifyDoc.Project.GetCompilationAsync();
+        verifyComp!.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var postFixDiags = await verifyComp.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new OutboxMessageAnalyzer())).GetAnalyzerDiagnosticsAsync();
+        postFixDiags.Where(d => d.Id == "OUTBOX003").Should().BeEmpty();
     }
 
     [Fact]
@@ -236,7 +253,7 @@ namespace Test {
     }
 
     [Fact]
-    public async Task MissingSerializerCodeFix_Should_Add_UseNativeAotJsonSerializer()
+    public async Task MissingSerializerCodeFix_Should_Add_UseGeneratedTypes()
     {
         var source = @"
 namespace Test {
@@ -252,7 +269,7 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
 
-        newCode.Should().Contain("opts.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("opts.UseGeneratedTypes();");
     }
 
     [Fact]
@@ -325,7 +342,7 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
 
-        newCode.Should().Contain("opts.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("opts.UseGeneratedTypes();");
     }
 
     [Fact]
@@ -345,7 +362,7 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
 
-        newCode.Should().Contain("opts.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("opts.UseGeneratedTypes();");
     }
 
     [Fact]
@@ -365,7 +382,7 @@ namespace Test {
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
 
-        newCode.Should().Contain("opts.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("opts.UseGeneratedTypes();");
     }
 
     [Fact]
@@ -448,7 +465,7 @@ namespace Test {
         var diag = Diagnostic.Create(OutboxMessageAnalyzer.SerializationConfigRule, invocation.GetLocation());
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
-        newCode.Should().Contain("opts.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("opts.UseGeneratedTypes();");
     }
 
     [Fact]
@@ -472,7 +489,7 @@ namespace Test {
         var diag = Diagnostic.Create(OutboxMessageAnalyzer.SerializationConfigRule, invocation.GetLocation());
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
-        newCode.Should().Contain("opts.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("opts.UseGeneratedTypes();");
     }
 
     [Fact]
@@ -496,7 +513,7 @@ namespace Test {
         var diag = Diagnostic.Create(OutboxMessageAnalyzer.SerializationConfigRule, invocation.GetLocation());
 
         var newCode = await ApplyCodeFixAsync(doc, diag, new OutboxMissingSerializerCodeFixProvider());
-        newCode.Should().Contain("customConfig.UseNativeAotJsonSerializer();");
+        newCode.Should().Contain("customConfig.UseGeneratedTypes();");
     }
 
     [Fact]

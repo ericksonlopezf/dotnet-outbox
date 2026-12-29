@@ -27,6 +27,8 @@ internal sealed class HeadersDeserializationCache
     /// Swaps the current and last dictionaries after a successful parse.
     /// Avoids allocating a new dictionary on every unique header set.
     /// </summary>
+    /// <param name="headersMemory">The raw byte memory representing the serialized headers.</param>
+    /// <param name="parsedHeaders">The dictionary containing the parsed key-value headers.</param>
     public void Swap(ReadOnlyMemory<byte> headersMemory, Dictionary<string, string> parsedHeaders)
     {
         LastHeadersMemory = headersMemory;

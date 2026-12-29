@@ -9,40 +9,40 @@ This level covers production-grade deployment patterns, testing strategies, and 
 ```mermaid
 graph TD
     subgraph "API Layer (Producers)"
-        A1[Order API]
-        A2[User API]
-        A3[Payment API]
+        A1["Order API"]
+        A2["User API"]
+        A3["Payment API"]
     end
 
     subgraph "Shared Database"
-        DB[(PostgreSQL)]
+        DB[("PostgreSQL")]
     end
 
     subgraph "Dispatcher Workers (Consumers of Outbox)"
-        D1[Dispatcher Worker 1]
-        D2[Dispatcher Worker 2]
+        D1["Dispatcher Worker 1"]
+        D2["Dispatcher Worker 2"]
     end
 
     subgraph "Message Brokers"
-        RMQ((RabbitMQ))
-        KFK((Kafka))
+        RMQ(("RabbitMQ"))
+        KFK(("Kafka"))
     end
 
     subgraph "Consumer Services"
-        C1[Billing Service]
-        C2[Notification Service]
-        C3[Analytics Service]
+        C1["Billing Service"]
+        C2["Notification Service"]
+        C3["Analytics Service"]
     end
 
-    A1 -->|StoreAsync| DB
-    A2 -->|StoreAsync| DB
-    A3 -->|StoreAsync| DB
+    A1 -->|"StoreAsync()"| DB
+    A2 -->|"StoreAsync()"| DB
+    A3 -->|"StoreAsync()"| DB
 
-    D1 -->|SKIP LOCKED| DB
-    D2 -->|SKIP LOCKED| DB
+    D1 -->|"SKIP LOCKED"| DB
+    D2 -->|"SKIP LOCKED"| DB
 
-    D1 -->|Publish| RMQ
-    D2 -->|Publish| KFK
+    D1 -->|"Publish"| RMQ
+    D2 -->|"Publish"| KFK
 
     RMQ --> C1
     RMQ --> C2
@@ -53,9 +53,9 @@ graph TD
 
 ## 2. Testing Strategies
 
-### Unit Testing with `InMemoryOutboxStore` and `TestingOutboxExtensions`
+### Unit Testing with `InMemoryOutboxStore` and Dual-Family `EricksonLopez.Inbox.Testing`
 
-The library ships a full testing toolkit in the `EricksonLopez.Outbox.Testing` namespace.
+The repository ships dedicated testing toolkits in `EricksonLopez.Outbox.Testing` and `EricksonLopez.Inbox.Testing`.
 
 #### Core Testing Types
 
@@ -66,8 +66,8 @@ The library ships a full testing toolkit in the `EricksonLopez.Outbox.Testing` n
 | `FakeBrokerPublisher` | Records all publish calls; returns configurable `DispatchResult`. |
 | `FakeOutboxRepository` | In-memory `IOutboxRepository` that simulates fetch/mark operations. |
 | `FakeDeadLetterRepository` | In-memory `IDeadLetterRepository` for DLQ testing. |
-| `FakeIdempotencyRepository` | In-memory `IIdempotencyRepository` for idempotency testing. |
-| `FakeInboxIdempotencyChecker` | Configurable `IInboxIdempotencyChecker` (returns `true` or `false` on demand). |
+| `InMemoryInboxStore` | In-memory two-phase `IInboxStore` implementation in `EricksonLopez.Inbox.Testing`. |
+| `InMemoryInboxDeadLetterStore` | In-memory `IInboxDeadLetterStore` for consumer poison-message assertions. |
 | `FakeOutboxDispatcher` | Manually-triggered dispatcher for integration tests. |
 
 #### `InMemoryOutboxStore` — Basic Assertions
@@ -294,7 +294,7 @@ All assemblies are signed with `EricksonLopez.snk` to prevent assembly spoofing.
 - [ ] **DLQ Review**: Set up alerting on the `outbox.dead_letters` table
 - [ ] **Backup**: Include `outbox.messages` and `outbox.dead_letters` tables in backup strategy
 - [ ] **Connection Pooling**: Use `NpgsqlDataSource` or connection pooling for raw ADO.NET providers
-- [ ] **Inbox Cleanup**: Configure `AddOutboxInbox()` with appropriate `RetentionPeriod`
+- [ ] **Inbox Cleanup**: Configure `AddInbox()` (`EricksonLopez.Inbox`) with appropriate `RetentionPeriod` and `ClaimLeaseDuration`
 - [ ] **Error Sanitizer**: Register a custom `IErrorSanitizer` to avoid leaking sensitive data into the DB
 - [ ] **Circuit Breaker**: Configure `CircuitBreakerState` in broker publishers for broker resilience
 

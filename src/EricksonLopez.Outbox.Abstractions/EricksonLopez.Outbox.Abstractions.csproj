@@ -2,12 +2,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Pure abstractions and contracts for the EricksonLopez.Outbox transactional outbox pattern library. Provides IOutbox, transaction contexts, and metadata interfaces without infrastructure dependencies.</Description>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <Description>Pure abstractions and persistence contracts for the EricksonLopez.Outbox transactional outbox pattern library. Provides IOutbox, OutboxMessage, IOutboxRepository, transaction contexts, and metadata interfaces without external dependencies.</Description>
+    <TargetFramework>net10.0</TargetFramework>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;outbox-pattern;abstractions;contracts;native-aot</PackageTags>
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EricksonLopez.Outbox" />
+    <InternalsVisibleTo Include="EricksonLopez.Outbox.Testing" />
+    <InternalsVisibleTo Include="EricksonLopez.Outbox.Tests" />
+    <InternalsVisibleTo Include="EricksonLopez.Outbox.Testing.Tests" />
+  </ItemGroup>
 
 </Project>

@@ -30,6 +30,7 @@ public static class OracleTestDatabase
                     deliver_at TIMESTAMP(6) WITH TIME ZONE,
                     state NUMBER(10) NOT NULL,
                     retry_count NUMBER(10) DEFAULT 0 NOT NULL,
+                    fencing_token NUMBER(19) DEFAULT 0 NOT NULL,
                     owner_id RAW(16),
                     error CLOB
                 )';
@@ -63,28 +64,11 @@ public static class OracleTestDatabase
                     END IF;
             END;";
 
-        var idempotencySchema = @"
-            BEGIN
-                EXECUTE IMMEDIATE 'CREATE TABLE ""MESSAGES_IDEMPOTENCY"" (
-                    message_id VARCHAR2(255) NOT NULL,
-                    consumer_id VARCHAR2(255) NOT NULL,
-                    processed_at TIMESTAMP(6) WITH TIME ZONE NOT NULL,
-                    PRIMARY KEY (message_id, consumer_id)
-                )';
-            EXCEPTION
-                WHEN OTHERS THEN
-                    IF SQLCODE != -955 THEN
-                        RAISE;
-                    END IF;
-            END;";
-
         await connection.ExecuteAsync(schema);
         await connection.ExecuteAsync(deadLettersSchema);
-        await connection.ExecuteAsync(idempotencySchema);
 
         await connection.ExecuteAsync($"TRUNCATE TABLE \"{tableName}\"");
         await connection.ExecuteAsync("TRUNCATE TABLE \"MESSAGES_DEAD_LETTERS\"");
-        await connection.ExecuteAsync("TRUNCATE TABLE \"MESSAGES_IDEMPOTENCY\"");
     }
 
     public static OutboxMessage CreateMessage(

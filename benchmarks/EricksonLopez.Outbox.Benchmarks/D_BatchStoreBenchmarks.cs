@@ -94,8 +94,23 @@ public class D_BatchStoreBenchmarks
         public ValueTask<int> ReclaimStaleMessagesAsync(TimeSpan staleTimeout, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0);
 
+        public ValueTask<int> RenewLeaseAsync(IReadOnlyList<EricksonLopez.Outbox.OutboxMessage> messages, TimeSpan leaseExtension, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
+
+        public ValueTask ReleaseInFlightAsync(IReadOnlyList<EricksonLopez.Outbox.OutboxMessage> messages, DateTimeOffset? deliverAt = null, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+
         public ValueTask<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromResult(0L);
+
+        public ValueTask<EricksonLopez.Outbox.OutboxMessage?> GetMessageAsync(Guid id, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<EricksonLopez.Outbox.OutboxMessage?>(null);
+
+        public ValueTask<EricksonLopez.Outbox.OutboxMessage?> GetMessageAsync(Guid id, DateTimeOffset? createdAtHint, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<EricksonLopez.Outbox.OutboxMessage?>(null);
+
+        public ValueTask<int> PurgeDispatchedMessagesAsync(DateTimeOffset cutoff, int batchSize = 1000, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(0);
     }
 
     private sealed class DummyTypeResolver : EricksonLopez.Outbox.Serialization.IOutboxMessageTypeResolver
@@ -108,7 +123,3 @@ public class D_BatchStoreBenchmarks
         public IReadOnlyDictionary<string, System.Type> GetAllMappings() => new Dictionary<string, System.Type>();
     }
 }
-
-
-
-

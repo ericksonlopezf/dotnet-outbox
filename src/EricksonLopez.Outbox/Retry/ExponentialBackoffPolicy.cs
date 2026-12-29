@@ -26,7 +26,15 @@ public sealed class ExponentialBackoffPolicy : IRetryPolicy
     /// <inheritdoc/>
     public TimeSpan GetNextDelay(int currentAttempt)
     {
-        return TimeSpan.FromMilliseconds(_initialDelay.TotalMilliseconds * Math.Pow(2, currentAttempt - 1));
+        int clampedAttempt = Math.Min(Math.Max(1, currentAttempt), 30);
+        var delayMs = _initialDelay.TotalMilliseconds * Math.Pow(2, clampedAttempt - 1);
+        var maxMs = TimeSpan.FromHours(24).TotalMilliseconds;
+        if (double.IsNaN(delayMs) || double.IsInfinity(delayMs) || delayMs > maxMs)
+        {
+            delayMs = maxMs;
+        }
+
+        return TimeSpan.FromMilliseconds(Math.Max(0, delayMs));
     }
 
     /// <inheritdoc/>

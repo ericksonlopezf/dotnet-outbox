@@ -46,6 +46,37 @@ public sealed class CircuitBreakerStateTests
             .WithMessage("*Must be > 0.*");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void Constructor_InvalidOpenDuration_ThrowsArgumentOutOfRangeException(int seconds)
+    {
+        var act = () => new CircuitBreakerState(3, TimeSpan.FromSeconds(seconds));
+        act.Should().Throw<ArgumentOutOfRangeException>()
+            .WithParameterName("openDuration");
+    }
+
+    [Fact]
+    public void RecordFailure_WhenAlreadyOpen_DoesNotExtendOpenedAtWindow()
+    {
+        var initialTime = new DateTimeOffset(2026, 8, 16, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new CustomTimeProvider(initialTime);
+        var cb = new CircuitBreakerState(2, TimeSpan.FromSeconds(10), timeProvider);
+
+        cb.RecordFailure();
+        cb.RecordFailure();
+        cb.State.Should().Be(CircuitState.Open);
+
+        // Straggler failure arrives 8 seconds later while already Open
+        timeProvider.Advance(TimeSpan.FromSeconds(8));
+        cb.RecordFailure();
+
+        // 2 seconds later (10s since original open), cooldown must expire
+        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        cb.AllowRequest().Should().BeTrue();
+        cb.AllowRequest().Should().BeFalse("second request while HalfOpen probe is in flight must be rejected");
+    }
+
     [Fact]
     public void Constructor_Defaults_InitializesCorrectly()
     {

@@ -8,10 +8,10 @@
 
 ## 1. Core Abstractions
 
-Multi-tenancy in `EricksonLopez.Outbox` is governed by two foundational interfaces:
+Multi-tenancy in `EricksonLopez.Outbox` is governed by two primary extension seams:
 
 - **`ITenantBrokerRouter`** — Dynamically resolves the target topic/queue destination based on `tenantId`.
-- **`ITenantConnectionResolver`** — Resolves the database connection string for a given tenant (DB-per-tenant / schema-per-tenant patterns).
+- **`UseRlsAwarePostgreSql` & `OutboxDispatchTenantContext` / `IOutboxDispatchContextAccessor`** — Enforces PostgreSQL Row-Level Security (RLS) session GUCs on database connections and propagates async-local tenant context through the dispatch pipeline (replacing the legacy `ITenantConnectionResolver` contract removed in `v4.0.0`).
 
 Every outbox message carries an optional tenant identifier encoded as the `x-tenant-id` header. The `OutboxMessageBuilder.WithTenantId()` method sets this header on a per-message basis.
 
@@ -62,15 +62,19 @@ public interface ITenantBrokerRouter
 ### Implementation Example
 
 ```csharp
-public sealed class TenantPrefixBrokerRouter : ITenantBrokerRouter
-{
-    // Routes: "acme" + "order.created.v1" → "acme.order.created.v1"
-    public string ResolveDestination(string? tenantId, string baseDestination, string messageType)
-        => tenantId is null ? baseDestination : $"{tenantId}.{messageType}";
-}
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
 
 // Registration:
 services.AddSingleton<ITenantBrokerRouter, TenantPrefixBrokerRouter>();
+
+public sealed class TenantPrefixBrokerRouter : ITenantBrokerRouter
+{
+    // Routes: "acme" + "order.created.v1" -> "acme.order.created.v1"
+    public string ResolveDestination(string? tenantId, string baseDestination, string messageType)
+        => tenantId is null ? baseDestination : $"{tenantId}.{messageType}";
+}
 ```
 
 ### Compliance-Based Routing Example
@@ -90,54 +94,48 @@ public sealed class ComplianceBrokerRouter : ITenantBrokerRouter
 
 ---
 
-## 4. `ITenantConnectionResolver` — Tenant-Aware Database Connection
+## 4. `UseRlsAwarePostgreSql` & `OutboxDispatchTenantContext` — Row-Level Security & Dispatch Context
 
-For DB-per-tenant or schema-per-tenant architectures, implement this interface to resolve a tenant-specific connection string:
-
-```csharp
-using EricksonLopez.Outbox.MultiTenancy;
-
-public interface ITenantConnectionResolver
-{
-    // Resolves the connection string for the specified tenant.
-    ValueTask<string> ResolveConnectionStringAsync(
-        string tenantId,
-        CancellationToken cancellationToken = default);
-}
-```
-
-### Implementation Example
+For PostgreSQL shared-schema multi-tenancy with Row-Level Security (RLS), `EricksonLopez.Outbox.Storage.PostgreSql` provides `UseRlsAwarePostgreSql`, and `EricksonLopez.Outbox` provides `OutboxDispatchTenantContext` + `IOutboxDispatchContextAccessor`:
 
 ```csharp
-public sealed class CatalogTenantConnectionResolver : ITenantConnectionResolver
+using System;
+using EricksonLopez.Outbox.Dispatcher;
+using EricksonLopez.Outbox.Storage.PostgreSql;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Enable RLS-aware PostgreSQL connections when configuring Outbox storage:
+builder.Services.UseRlsAwarePostgreSql(options =>
 {
-    private readonly IConfiguration _configuration;
+    options.SessionSettingKey = "app.current_tenant_id";
+});
 
-    public CatalogTenantConnectionResolver(IConfiguration configuration)
-        => _configuration = configuration;
-
-    public ValueTask<string> ResolveConnectionStringAsync(string tenantId, CancellationToken ct)
-    {
-        // Look up tenant-specific connection string from configuration:
-        // appsettings.json: { "Tenants": { "acme": { "ConnectionString": "..." } } }
-        var cs = _configuration[$"Tenants:{tenantId}:ConnectionString"]
-            ?? _configuration.GetConnectionString("DefaultOutbox")
-            ?? throw new InvalidOperationException($"No connection string for tenant '{tenantId}'.");
-
-        return ValueTask.FromResult(cs);
-    }
+// Inside a custom dispatcher middleware or broker publisher, push/inspect async-local tenant context:
+using (OutboxDispatchTenantContext.Push("tenant-enterprise-01"))
+{
+    // Resolved downstream via IOutboxDispatchContextAccessor.CurrentTenantId
 }
-
-// Registration:
-services.AddScoped<ITenantConnectionResolver, CatalogTenantConnectionResolver>();
 ```
 
 ---
 
-## 5. Security & Isolation Invariants
+## 5. Multi-Tenant Inbox & Idempotency Isolation
+
+`EricksonLopez.Inbox` and `EricksonLopez.Inbox.PostgreSql` extend tenant isolation to inbound message deduplication and HTTP endpoint idempotency:
+
+- **Tenant-scoped deduplication**: When registering `AddInbox(...)`, `EricksonLopez.Inbox` composes deduplication keys with explicit consumer/tenant scope so one tenant's `MessageId` or HTTP `Idempotency-Key` never collides with or short-circuits another tenant's processing.
+- **PostgreSQL RLS for Inbox tables**: `EricksonLopez.Inbox.PostgreSql` honors shared-schema Row-Level Security policies via the configured connection/session GUC when persisting and purging inbox records.
+- **ASP.NET Core Endpoint Filter**: `EricksonLopez.Inbox.AspNetCore` evaluates `Idempotency-Key` requests within the active HTTP tenant context (`HttpContext`) before invoking the downstream handler.
+
+---
+
+## 6. Security & Isolation Invariants
 
 1. **Header propagation**: `WithTenantId()` encodes the tenant identity into the `x-tenant-id` message header. This header is persisted in the outbox and forwarded to the broker publisher, enabling downstream consumers to enforce tenant isolation.
 
 2. **Partition pruning**: The `IOutboxRepository.GetMessageAsync(id, createdAtHint, ct)` overload provides a PostgreSQL partition pruning hint for range-partitioned tables, enabling efficient per-tenant message lookups without full table scans.
 
-3. **No automatic wiring**: If neither `ITenantBrokerRouter` nor `ITenantConnectionResolver` is registered in DI, the library uses its standard routing: the default broker and the single configured connection string. Both interfaces are fully opt-in.
+3. **No automatic wiring**: If `ITenantBrokerRouter` is not registered in DI, the library uses its standard routing (default broker / `Route()` destination). RLS session GUC propagation and tenant routing are strictly opt-in.

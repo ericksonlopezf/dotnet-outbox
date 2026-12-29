@@ -11,10 +11,12 @@ using Microsoft.Extensions.Options;
 namespace EricksonLopez.Outbox.Hosting;
 
 /// <summary>
-/// Background service that periodically purges dispatched outbox messages when soft-delete mode (<c>DeleteOnDispatch = false</c>) is active.
+/// Provides a background service that periodically purges dispatched outbox messages when soft-delete mode (<c>DeleteOnDispatch = false</c>) is active.
 /// </summary>
 public sealed class OutboxCleanupService : BackgroundService
 {
+    private const int MaxDrainBatchesPerCycle = 10;
+
     private readonly IServiceProvider _serviceProvider;
     private readonly OutboxCleanupOptions _options;
     private readonly ILogger<OutboxCleanupService> _logger;
@@ -27,6 +29,7 @@ public sealed class OutboxCleanupService : BackgroundService
     /// <param name="options">The cleanup options governing retention and interval.</param>
     /// <param name="logger">The logger instance.</param>
     /// <param name="timeProvider">Optional time provider for testing and clock virtualization.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="serviceProvider"/>, <paramref name="options"/> (or its <see cref="IOptions{TOptions}.Value"/>), or <paramref name="logger"/> is <see langword="null"/>.</exception>
     public OutboxCleanupService(
         IServiceProvider serviceProvider,
         IOptions<OutboxCleanupOptions> options,
@@ -86,7 +89,21 @@ public sealed class OutboxCleanupService : BackgroundService
                 // Stryker disable all : Cleanup interval delay per ADR-013
                 await Task.Delay(_options.CleanupInterval, _timeProvider, stoppingToken);
                 // Stryker restore all
-                await PerformCleanupAsync(stoppingToken);
+
+                int targetBatchSize = Math.Max(1, _options.BatchSize);
+                for (int batchIndex = 0; batchIndex < MaxDrainBatchesPerCycle && !stoppingToken.IsCancellationRequested; batchIndex++)
+                {
+                    int purged = await PerformCleanupAsync(stoppingToken);
+                    if (purged < targetBatchSize)
+                    {
+                        break;
+                    }
+
+                    if (batchIndex + 1 < MaxDrainBatchesPerCycle)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(50), _timeProvider, stoppingToken);
+                    }
+                }
             }
             // Stryker disable all : Cancellation exit per ADR-013
             catch (OperationCanceledException)

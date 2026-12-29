@@ -11,9 +11,9 @@ namespace EricksonLopez.Outbox.Dispatcher;
 /// <remarks>
 /// Decoupling the notification listener from the concrete poller allows:
 /// <list type="bullet">
-///   <item>Testing the listener in isolation with a mock wakeup implementation.</item>
-///   <item>Substituting the poller with future alternative implementations (e.g., priority poller).</item>
-///   <item>Removing the transitive dependency of PostgreSQL storage on the core dispatcher internals.</item>
+///   <item><description>Testing the listener in isolation with a mock wakeup implementation.</description></item>
+///   <item><description>Substituting the poller with future alternative implementations (for example, a priority poller).</description></item>
+///   <item><description>Removing the transitive dependency of PostgreSQL storage on the core dispatcher internals.</description></item>
 /// </list>
 /// </remarks>
 public interface IPollerWakeup

@@ -12,7 +12,7 @@ Accepted
 
 .NET Aspire is Microsoft's opinionated, cloud-ready stack for building observable, production-ready distributed applications in .NET 8+. It provides standardized service defaults, OpenTelemetry telemetry wiring, and health check discovery.
 
-As .NET Aspire adoption accelerates, developers require seamless integration to configure `EricksonLopez.Outbox` instances within Aspire Host and App projects without boilerplate.
+To support .NET Aspire topologies, `EricksonLopez.Outbox` needs first-class resource and service-defaults wiring within Aspire Host and App projects.
 
 ## Decision
 

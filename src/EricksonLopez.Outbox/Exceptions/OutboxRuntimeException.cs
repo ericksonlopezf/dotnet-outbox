@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when an unexpected error occurs during outbox runtime operations (e.g., polling, dispatching).
+/// Represents the exception thrown when an unexpected error occurs during outbox runtime operations (such as polling or dispatching).
 /// </summary>
 public sealed class OutboxRuntimeException : OutboxException
 {

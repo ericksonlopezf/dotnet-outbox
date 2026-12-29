@@ -45,5 +45,3 @@ public class B_MessageConstructionBenchmarks
             });
     }
 }
-
-

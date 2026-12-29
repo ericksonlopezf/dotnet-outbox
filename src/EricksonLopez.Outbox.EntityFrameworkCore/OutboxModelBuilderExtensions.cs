@@ -11,21 +11,20 @@ namespace EricksonLopez.Outbox.EntityFrameworkCore;
 public static class OutboxModelBuilderExtensions
 {
     /// <summary>
-    /// Applies entity type configurations for <see cref="Entities.OutboxMessageEntity"/>,
-    /// <see cref="Entities.IdempotencyRecordEntity"/>, and <see cref="Entities.DeadLetterMessageEntity"/>
+    /// Applies entity type configurations for <see cref="Entities.OutboxMessageEntity"/>
+    /// and <see cref="Entities.DeadLetterMessageEntity"/>
     /// to the provided <see cref="ModelBuilder"/>.
     /// </summary>
     /// <param name="modelBuilder">The EF Core model builder to configure.</param>
     /// <param name="schema">The database schema that contains the outbox tables. Defaults to <c>"outbox"</c>.</param>
     /// <returns>The same <see cref="ModelBuilder"/> instance to allow further fluent configuration calls.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <see langword="null"/>.</exception>
     public static ModelBuilder ApplyOutboxEntityConfigurations(
         this ModelBuilder modelBuilder,
         string schema = "outbox")
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
 
-        // --- 1. OutboxMessageEntity Mapping ---
         modelBuilder.Entity<OutboxMessageEntity>(builder =>
         {
             builder.ToTable("messages", schema);
@@ -61,6 +60,9 @@ public static class OutboxModelBuilderExtensions
                 .HasColumnName("created_at")
                 .IsRequired();
 
+            builder.Property(m => m.UpdatedAt)
+                .HasColumnName("updated_at");
+
             builder.Property(m => m.ProcessedAt)
                 .HasColumnName("processed_at");
 
@@ -76,36 +78,30 @@ public static class OutboxModelBuilderExtensions
                 .HasColumnName("retry_count")
                 .IsRequired();
 
+            builder.Property(m => m.FencingToken)
+                .HasColumnName("fencing_token")
+                .IsConcurrencyToken()
+                .IsRequired();
+
             builder.Property(m => m.Error)
                 .HasColumnName("error");
+
+            builder.Property(m => m.OwnerId)
+                .HasColumnName("owner_id")
+                .HasMaxLength(255);
+
+            builder.Property(m => m.TenantId)
+                .HasColumnName("tenant_id")
+                .HasMaxLength(255);
+
+            builder.Property(m => m.CompanyId)
+                .HasColumnName("company_id")
+                .HasMaxLength(255);
 
             builder.HasIndex(m => new { m.State, m.CreatedAt })
                 .HasDatabaseName("idx_outbox_messages_state_created");
         });
 
-        // --- 2. IdempotencyRecordEntity Mapping ---
-        modelBuilder.Entity<IdempotencyRecordEntity>(builder =>
-        {
-            builder.ToTable("idempotency", schema);
-
-            builder.HasKey(r => new { r.MessageId, r.ConsumerId });
-
-            builder.Property(r => r.MessageId)
-                .HasColumnName("message_id")
-                .HasMaxLength(255)
-                .IsRequired();
-
-            builder.Property(r => r.ConsumerId)
-                .HasColumnName("consumer_id")
-                .HasMaxLength(255)
-                .IsRequired();
-
-            builder.Property(r => r.ProcessedAt)
-                .HasColumnName("processed_at")
-                .IsRequired();
-        });
-
-        // --- 3. DeadLetterMessageEntity Mapping ---
         modelBuilder.Entity<DeadLetterMessageEntity>(builder =>
         {
             builder.ToTable("dead_letters", schema);

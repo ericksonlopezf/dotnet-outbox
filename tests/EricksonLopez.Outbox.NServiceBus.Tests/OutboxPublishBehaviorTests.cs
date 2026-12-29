@@ -3,12 +3,18 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Contracts;
+using EricksonLopez.Outbox.Diagnostics;
 using EricksonLopez.Outbox.NServiceBus;
 using EricksonLopez.Outbox.Persistence;
+using EricksonLopez.Outbox.Serialization;
+using EricksonLopez.Outbox.Testing;
+using Microsoft.Extensions.Options;
 using NServiceBus;
 using NServiceBus.Extensibility;
 using NServiceBus.Features;
@@ -18,8 +24,9 @@ using Xunit;
 
 namespace EricksonLopez.Outbox.NServiceBus.Tests;
 
-public class OutboxPublishBehaviorTests
+public sealed class OutboxPublishBehaviorTests
 {
+    [OutboxMessage("nsb.sample.message")]
     public sealed record SampleNServiceBusMessage(string Content);
 
     [Fact]
@@ -45,7 +52,7 @@ public class OutboxPublishBehaviorTests
     }
 
     [Fact]
-    public async Task Invoke_WithTransactionContext_StoresInOutboxAndCallsNext()
+    public async Task Invoke_WithTransactionContext_StoresConcreteMessageInOutbox_ForwardsHeaders_AndShortCircuitsNext()
     {
         var outbox = Substitute.For<IOutbox>();
         var behavior = new OutboxPublishBehavior(outbox);
@@ -53,11 +60,19 @@ public class OutboxPublishBehaviorTests
 
         var txContext = Substitute.For<IOutboxTransactionContext>();
         var message = new SampleNServiceBusMessage("order-123");
-
         var logicalMessage = new OutgoingLogicalMessage(typeof(SampleNServiceBusMessage), message);
+
+        var headers = new Dictionary<string, string>
+        {
+            [Headers.CorrelationId] = "corr-nsb-1",
+            [Headers.RelatedTo] = "cause-nsb-1",
+            ["x-custom"] = "val-1"
+        };
 
         var context = Substitute.For<IOutgoingLogicalMessageContext>();
         context.Message.Returns(logicalMessage);
+        context.MessageId.Returns("msg-nsb-99");
+        context.Headers.Returns(headers);
         context.CancellationToken.Returns(cts.Token);
 
         var contextBag = new ContextBag();
@@ -73,8 +88,56 @@ public class OutboxPublishBehaviorTests
 
         await behavior.Invoke(context, next);
 
-        nextCalled.Should().BeTrue();
-        await outbox.Received(1).StoreAsync(message, txContext, cts.Token);
+        nextCalled.Should().BeFalse("storing in transactional outbox must short-circuit immediate broker transport dispatch");
+        await outbox.Received(1).StoreAsync<SampleNServiceBusMessage>(
+            message,
+            txContext,
+            Arg.Is<OutboxMessageMetadata>(m =>
+                m.CorrelationId == "corr-nsb-1" &&
+                m.CausationId == "cause-nsb-1" &&
+                m.GetValue("x-custom") == "val-1" &&
+                m.GetValue(Headers.MessageId) == "msg-nsb-99"),
+            null,
+            cts.Token);
+    }
+
+    [Fact]
+    public async Task Invoke_AgainstRealDefaultOutbox_WithAmbientTransaction_PersistsConcreteTypeAliasAndPayload()
+    {
+        var repository = new FakeOutboxRepository();
+        var resolver = new InMemoryMessageTypeResolver([("nsb.sample.message", typeof(SampleNServiceBusMessage))]);
+        var serializer = new DefaultOutboxJsonSerializer();
+        var options = Options.Create(new OutboxRuntimeOptions { ThrowOnUnregisteredType = true });
+        var defaultOutbox = new DefaultOutbox(repository, serializer, resolver, options, new OutboxMetrics());
+        var accessor = new AmbientOutboxTransactionContextAccessor();
+        var txContext = Substitute.For<IOutboxTransactionContext>();
+
+        var behavior = new OutboxPublishBehavior(defaultOutbox, accessor);
+        var message = new SampleNServiceBusMessage("order-real-789");
+        var logicalMessage = new OutgoingLogicalMessage(typeof(SampleNServiceBusMessage), message);
+
+        var context = Substitute.For<IOutgoingLogicalMessageContext>();
+        context.Message.Returns(logicalMessage);
+        context.MessageId.Returns("nsb-id-789");
+        context.Headers.Returns(new Dictionary<string, string>());
+        context.Extensions.Returns(new ContextBag());
+        context.CancellationToken.Returns(CancellationToken.None);
+
+        bool nextCalled = false;
+        using (accessor.BeginScope(txContext))
+        {
+            await behavior.Invoke(context, () =>
+            {
+                nextCalled = true;
+                return Task.CompletedTask;
+            });
+        }
+
+        nextCalled.Should().BeFalse();
+        var pending = repository.Inner.GetPending();
+        pending.Should().ContainSingle();
+        pending[0].MessageType.Should().Be("nsb.sample.message");
+        Encoding.UTF8.GetString(pending[0].Payload.Span).Should().Contain("order-real-789");
     }
 
     [Fact]
@@ -84,7 +147,6 @@ public class OutboxPublishBehaviorTests
         var behavior = new OutboxPublishBehavior(outbox);
 
         var txContext = Substitute.For<IOutboxTransactionContext>();
-
         var logicalMessage = (OutgoingLogicalMessage)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(OutgoingLogicalMessage));
 
         var context = Substitute.For<IOutgoingLogicalMessageContext>();
@@ -105,7 +167,7 @@ public class OutboxPublishBehaviorTests
         await behavior.Invoke(context, next);
 
         nextCalled.Should().BeTrue();
-        await outbox.DidNotReceive().StoreAsync(Arg.Any<object>(), Arg.Any<IOutboxTransactionContext>(), Arg.Any<CancellationToken>());
+        outbox.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
@@ -132,7 +194,7 @@ public class OutboxPublishBehaviorTests
         await behavior.Invoke(context, next);
 
         nextCalled.Should().BeTrue();
-        await outbox.DidNotReceive().StoreAsync(Arg.Any<object>(), Arg.Any<IOutboxTransactionContext>(), Arg.Any<CancellationToken>());
+        outbox.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
@@ -162,16 +224,16 @@ public class OutboxPublishBehaviorTests
         await behavior.Invoke(context, next);
 
         nextCalled.Should().BeTrue();
-        await outbox.DidNotReceive().StoreAsync(Arg.Any<object>(), Arg.Any<IOutboxTransactionContext>(), Arg.Any<CancellationToken>());
+        outbox.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
-    public void NServiceBusOutboxFeature_Constructor_Should_EnableByDefault()
+    public void NServiceBusOutboxFeature_Constructor_Should_NotEnableByDefault()
     {
         var feature = new NServiceBusOutboxFeature();
         var prop = typeof(Feature).GetProperty("IsEnabledByDefault", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
         var isEnabled = (bool)prop!.GetValue(feature)!;
-        isEnabled.Should().BeTrue();
+        isEnabled.Should().BeFalse("feature must only activate when explicitly opted in via EnableTransactionalOutbox()");
     }
 
     [Fact]
@@ -203,7 +265,7 @@ public class OutboxPublishBehaviorTests
         {
             foreach (System.Collections.DictionaryEntry entry in dict)
             {
-                if (entry.Value is System.Collections.IEnumerable enumerable && !(entry.Value is string))
+                if (entry.Value is System.Collections.IEnumerable enumerable && entry.Value is not string)
                 {
                     foreach (var item in enumerable)
                     {
@@ -234,14 +296,14 @@ public class OutboxPublishBehaviorTests
         var context = (FeatureConfigurationContext)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(FeatureConfigurationContext));
         var settingsType = typeof(PipelineSettings).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public)[0].GetParameters()[0].ParameterType;
         var settings = Activator.CreateInstance(settingsType, true)!;
-        var pipeline = (PipelineSettings)Activator.CreateInstance(typeof(PipelineSettings), BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public, null, new object[] { settings }, null)!;
+        var pipeline = (PipelineSettings)Activator.CreateInstance(typeof(PipelineSettings), BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public, null, [settings], null)!;
 
         var pipelineField = typeof(FeatureConfigurationContext).GetField("pipeline", BindingFlags.NonPublic | BindingFlags.Instance)
             ?? typeof(FeatureConfigurationContext).GetFields(BindingFlags.NonPublic | BindingFlags.Instance).First(f => f.FieldType == typeof(PipelineSettings));
 
         pipelineField.SetValue(context, pipeline);
 
-        setupMethod.Invoke(feature, new object[] { context });
+        setupMethod.Invoke(feature, [context]);
 
         var modsField = typeof(PipelineSettings).GetField("modifications", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var mods = modsField.GetValue(pipeline)!;
@@ -283,7 +345,7 @@ public class OutboxPublishBehaviorTests
         {
             try
             {
-                setupMethod!.Invoke(feature, new object[] { null! });
+                setupMethod!.Invoke(feature, [null!]);
             }
             catch (TargetInvocationException ex) when (ex.InnerException is not null)
             {
@@ -292,5 +354,61 @@ public class OutboxPublishBehaviorTests
         };
 
         act.Should().Throw<ArgumentNullException>().WithParameterName("context");
+    }
+
+    [Fact]
+    public async Task Invoke_WithExistingMessageIdHeaderNullHeaderValueAndWhitespaceContextId_PreservesExistingAndSkipsNulls()
+    {
+        var outbox = Substitute.For<IOutbox>();
+        var behavior = new OutboxPublishBehavior(outbox);
+        var txContext = Substitute.For<IOutboxTransactionContext>();
+        var message = new SampleNServiceBusMessage("hdr-case");
+        var logicalMessage = new OutgoingLogicalMessage(typeof(SampleNServiceBusMessage), message);
+
+        var headers = new Dictionary<string, string>
+        {
+            [Headers.MessageId] = "explicit-hdr-id",
+            ["x-null"] = null!
+        };
+
+        var context1 = Substitute.For<IOutgoingLogicalMessageContext>();
+        context1.Message.Returns(logicalMessage);
+        context1.MessageId.Returns("fallback-id-ignored");
+        context1.Headers.Returns(headers);
+        context1.CancellationToken.Returns(CancellationToken.None);
+        var bag1 = new ContextBag();
+        bag1.Set<IOutboxTransactionContext>(txContext);
+        context1.Extensions.Returns(bag1);
+
+        await behavior.Invoke(context1, () => Task.CompletedTask);
+
+        await outbox.Received(1).StoreAsync<SampleNServiceBusMessage>(
+            message,
+            txContext,
+            Arg.Is<OutboxMessageMetadata>(m =>
+                m.GetValue(Headers.MessageId) == "explicit-hdr-id" &&
+                m.GetValue("x-null") == null &&
+                m.Entries.Length == 1),
+            null,
+            CancellationToken.None);
+
+        // Whitespace MessageId without header produces empty entries
+        var outbox2 = Substitute.For<IOutbox>();
+        var behavior2 = new OutboxPublishBehavior(outbox2);
+        var context2 = Substitute.For<IOutgoingLogicalMessageContext>();
+        context2.Message.Returns(logicalMessage);
+        context2.MessageId.Returns("   ");
+        context2.Headers.Returns(new Dictionary<string, string>());
+        context2.CancellationToken.Returns(CancellationToken.None);
+        context2.Extensions.Returns(bag1);
+
+        await behavior2.Invoke(context2, () => Task.CompletedTask);
+
+        await outbox2.Received(1).StoreAsync<SampleNServiceBusMessage>(
+            message,
+            txContext,
+            Arg.Is<OutboxMessageMetadata>(m => m.Entries.IsEmpty),
+            null,
+            CancellationToken.None);
     }
 }

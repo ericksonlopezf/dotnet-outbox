@@ -1,0 +1,38 @@
+{
+  "stryker-config": {
+    "project": "EricksonLopez.Inbox.Oracle.csproj",
+    "test-projects": [
+      "EricksonLopez.Inbox.Oracle.Tests.csproj"
+    ],
+    "mutate": [
+      "**/*.cs",
+      "!bin/**",
+      "!obj/**",
+      "!**/*.g.cs",
+      "!**/*.AssemblyInfo.cs"
+    ],
+    "thresholds": {
+      "high": 100,
+      "low": 98,
+      "break": 95
+    },
+    "reporters": [
+      "html",
+      "json",
+      "cleartext",
+      "progress"
+    ],
+    "ignore-methods": [
+      "*Log*",
+      "*Trace*",
+      "*Debug*",
+      "ConfigureAwait",
+      "Dispose",
+      "ToString",
+      "GetHashCode",
+      "Equals"
+    ],
+    "ignore-mutations": [],
+    "concurrency": 2
+  }
+}

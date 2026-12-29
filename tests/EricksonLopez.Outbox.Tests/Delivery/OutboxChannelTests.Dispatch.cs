@@ -259,7 +259,7 @@ public partial class OutboxChannelTests
 
             await channel.ProcessMessagesAsync(CancellationToken.None);
 
-            // P0-FIX: When DLQ INSERT fails, the message MUST still be marked as dead-lettered (isDeadLetter=true)
+            // -FIX: When DLQ INSERT fails, the message MUST still be marked as dead-lettered (isDeadLetter=true)
             // to prevent an infinite retry loop. Previously, a failed DLQ INSERT caused isDeadLetter=false,
             // which left the message in state=3 (Failed) with retry_count >= MaxRetryCount, causing the poller
             // to re-fetch it indefinitely.

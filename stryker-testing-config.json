@@ -1,0 +1,35 @@
+{
+  "stryker-config": {
+    "project": "EricksonLopez.Outbox.Testing.csproj",
+    "test-projects": [
+      "EricksonLopez.Outbox.Testing.Tests.csproj"
+    ],
+    "mutate": [
+      "**/*.cs",
+      "!bin/**",
+      "!obj/**",
+      "!**/*.g.cs",
+      "!**/*.AssemblyInfo.cs"
+    ],
+    "thresholds": {
+      "high": 100,
+      "low": 98,
+      "break": 95
+    },
+    "reporters": [
+      "html",
+      "json",
+      "cleartext",
+      "progress"
+    ],
+    "ignore-methods": [
+      "ConfigureAwait",
+      "Dispose",
+      "ToString",
+      "GetHashCode",
+      "Equals"
+    ],
+    "ignore-mutations": [],
+    "concurrency": 2
+  }
+}

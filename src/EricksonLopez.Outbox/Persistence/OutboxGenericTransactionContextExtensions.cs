@@ -4,7 +4,7 @@ using System;
 namespace EricksonLopez.Outbox.Persistence;
 
 /// <summary>
-/// Convenience extension methods for creating strongly-typed <see cref="IOutboxTransactionContext{TConnection, TTransaction}"/> instances.
+/// Provides convenience extension methods for creating strongly-typed <see cref="IOutboxTransactionContext{TConnection, TTransaction}"/> instances.
 /// </summary>
 public static class OutboxGenericTransactionContextExtensions
 {
@@ -16,6 +16,7 @@ public static class OutboxGenericTransactionContextExtensions
     /// <param name="transaction">The active transaction or session instance.</param>
     /// <param name="connection">The optional connection or client instance.</param>
     /// <returns>An instance of <see cref="IOutboxTransactionContext{TConnection, TTransaction}"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <see langword="null"/>.</exception>
     public static IOutboxTransactionContext<TConnection, TTransaction> ToOutboxContext<TConnection, TTransaction>(
         this TTransaction transaction,
         TConnection? connection = default)

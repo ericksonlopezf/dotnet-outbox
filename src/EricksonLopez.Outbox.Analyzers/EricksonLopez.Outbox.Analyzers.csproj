@@ -5,15 +5,25 @@
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;roslyn;analyzers;code-analysis;diagnostics;code-fix</PackageTags>
     <TargetFramework>netstandard2.0</TargetFramework>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <EnablePackageValidation>false</EnablePackageValidation>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <!-- RS1032: Suppress false-positive about DiagnosticDescriptor constructor overloads.
          RS2008: AnalyzerReleases.Shipped.md + AnalyzerReleases.Unshipped.md
                  are present as AdditionalFiles, enabling proper IDE diagnostic history.
-         RS1038: Compiler extensions warnings. -->
-    <NoWarn>RS1032;RS1038</NoWarn>
+         RS1038: Compiler extensions warnings (CodeFixProviders reside in same assembly).
+         NU5128: Analyzer packages place assemblies in analyzers/dotnet/cs without lib/ entries. -->
+    <NoWarn>$(NoWarn);RS1032;RS1038;NU5128</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
   <ItemGroup>
     <!-- RS2008: AnalyzerReleases files must be declared as AdditionalFiles so the

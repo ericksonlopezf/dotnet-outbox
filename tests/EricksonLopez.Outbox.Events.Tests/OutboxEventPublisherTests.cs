@@ -1,14 +1,23 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using EricksonLopez.Events.Contracts;
+using EricksonLopez.Events.Envelopes;
 using EricksonLopez.Events.Identifiers;
+using EricksonLopez.Events.Metadata;
+using EricksonLopez.Outbox.Contracts;
+using EricksonLopez.Outbox.Diagnostics;
 using EricksonLopez.Outbox.Events;
 using EricksonLopez.Outbox.Persistence;
+using EricksonLopez.Outbox.Serialization;
+using EricksonLopez.Outbox.Testing;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
+using EventId = EricksonLopez.Events.Identifiers.EventId;
 
 namespace EricksonLopez.Outbox.Events.Tests;
 
@@ -19,7 +28,14 @@ public sealed class OutboxEventPublisherTests
     private readonly IOutboxTransactionProvider _transactionProvider = Substitute.For<IOutboxTransactionProvider>();
     private readonly IOutboxTransactionContext _txContext = Substitute.For<IOutboxTransactionContext>();
 
+    [OutboxMessage("orders.placed.v1")]
     private sealed record OrderPlacedEvent(string OrderId, decimal Amount) : IIntegrationEvent
+    {
+        public EventId Id { get; init; } = EventId.New();
+        public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
+    }
+
+    private sealed record UnregisteredOrderEvent(string OrderId) : IIntegrationEvent
     {
         public EventId Id { get; init; } = EventId.New();
         public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
@@ -94,7 +110,7 @@ public sealed class OutboxEventPublisherTests
     }
 
     [Fact]
-    public async Task PublishAsync_WhenTransactionContextActive_StoresEventInOutbox()
+    public async Task PublishAsync_WhenTransactionContextActive_PassesNullMessageTypeAndEventIdHeader()
     {
         _transactionProvider.CurrentTransaction.Returns(_txContext);
         var sut = new OutboxEventPublisher(_outbox, _transactionProvider);
@@ -106,8 +122,115 @@ public sealed class OutboxEventPublisherTests
         await _outbox.Received(1).StoreAsync(
             evt,
             _txContext,
-            Arg.Is<OutboxMessageMetadata>(m => m.MessageType == typeof(OrderPlacedEvent).FullName),
+            Arg.Is<OutboxMessageMetadata>(m => m.MessageType == null && m.GetValue("x-event-id") == evt.Id.ToString()),
             null,
             cts.Token);
+    }
+
+    [Fact]
+    public async Task PublishAsync_WithDefaultOutbox_ResolvesStableOutboxMessageAlias_AndHonorsThrowOnUnregisteredType()
+    {
+        var repository = new FakeOutboxRepository();
+        var resolver = new InMemoryMessageTypeResolver([("orders.placed.v1", typeof(OrderPlacedEvent))]);
+        var serializer = new DefaultOutboxJsonSerializer();
+        var options = Options.Create(new OutboxRuntimeOptions { ThrowOnUnregisteredType = true });
+        var defaultOutbox = new DefaultOutbox(repository, serializer, resolver, options, new OutboxMetrics());
+
+        _transactionProvider.CurrentTransaction.Returns(_txContext);
+        var sut = new OutboxEventPublisher(defaultOutbox, _transactionProvider);
+        var registeredEvt = new OrderPlacedEvent("ORD-ALIAS", 125.00m);
+
+        await sut.PublishAsync(registeredEvt);
+
+        repository.Inner.GetPending().Should().ContainSingle();
+        repository.Inner.GetPending()[0].MessageType.Should().Be("orders.placed.v1");
+
+        var unregisteredEvt = new UnregisteredOrderEvent("ORD-UNREG");
+        Func<Task> unregAct = async () => await sut.PublishAsync(unregisteredEvt);
+        await unregAct.Should().ThrowAsync<OutboxTypeNotRegisteredException>();
+    }
+
+    private sealed record EnvelopeTestEvent(
+        EventId Id,
+        EventType Type,
+        EventVersion Version,
+        DateTimeOffset OccurredAt,
+        EventMetadata Metadata) : IEvent, IEventEnvelope
+    {
+        public object GetPayload() => this;
+    }
+
+    [Fact]
+    public async Task PublishAsync_EnvelopeEventWithOptionalFieldsAndContentType_MapsCorrectlyAndSkipsReservedHeaders()
+    {
+        _transactionProvider.CurrentTransaction.Returns(_txContext);
+        var sut = new OutboxEventPublisher(_outbox, _transactionProvider);
+
+        var metadata = new EventMetadata(
+            correlationId: CorrelationId.Empty,
+            causationId: CausationId.Empty,
+            tenantId: TenantId.Empty,
+            source: null,
+            contentType: "application/vnd.custom+json",
+            customHeaders: new Dictionary<string, string>
+            {
+                ["x-event-id"] = "spoofed-id",
+                ["x-custom"] = "val-1"
+            });
+
+        var evt = new EnvelopeTestEvent(
+            EventId.New(),
+            EventType.From("orders.env.v1"),
+            EventVersion.V1,
+            DateTimeOffset.UtcNow,
+            metadata);
+
+        await sut.PublishAsync(evt);
+
+        await _outbox.Received(1).StoreAsync(
+            evt,
+            _txContext,
+            Arg.Is<OutboxMessageMetadata>(m =>
+                m.CorrelationId == null &&
+                m.CausationId == null &&
+                m.TenantId == null &&
+                m.GetValue("content-type") == "application/vnd.custom+json" &&
+                m.GetValue("x-event-id") == evt.Id.ToString() &&
+                m.GetValue("x-custom") == "val-1"),
+            null,
+            CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task PublishAsync_EnvelopeEventWithWhitespaceContentType_OmitsContentTypeHeader()
+    {
+        _transactionProvider.CurrentTransaction.Returns(_txContext);
+        var sut = new OutboxEventPublisher(_outbox, _transactionProvider);
+
+        var metadata = new EventMetadata(
+            correlationId: CorrelationId.Empty,
+            causationId: CausationId.Empty,
+            tenantId: TenantId.Empty,
+            source: "   ",
+            contentType: "   ",
+            customHeaders: new Dictionary<string, string>());
+
+        var evt = new EnvelopeTestEvent(
+            EventId.New(),
+            EventType.From("orders.env.v1"),
+            EventVersion.V1,
+            DateTimeOffset.UtcNow,
+            metadata);
+
+        await sut.PublishAsync(evt);
+
+        await _outbox.Received(1).StoreAsync(
+            evt,
+            _txContext,
+            Arg.Is<OutboxMessageMetadata>(m =>
+                m.GetValue("content-type") == null &&
+                m.GetValue("ce-source") == null),
+            null,
+            CancellationToken.None);
     }
 }

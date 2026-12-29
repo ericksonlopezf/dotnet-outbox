@@ -2,10 +2,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Google Cloud Pub/Sub message broker transport for EricksonLopez.Outbox. Delivers high-performance, Zero-Reflection, NativeAOT-ready event publishing to Google Cloud Pub/Sub.</Description>
-    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;google-cloud;gcp;pubsub;google-pubsub;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <Description>Google Cloud Pub/Sub message broker transport for EricksonLopez.Outbox.</Description>
+    <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;google-cloud;gcp;pubsub;google-pubsub</PackageTags>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <!-- EX-AOT-PARTIAL: Google.Cloud.PubSub.V1 and gRPC/Protobuf reflection internals are not NativeAOT-compatible -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
   </PropertyGroup>
 
   <ItemGroup>

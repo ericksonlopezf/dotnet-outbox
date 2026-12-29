@@ -1,7 +1,6 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using AwesomeAssertions;
-using EricksonLopez.Result;
 using Xunit;
 
 namespace EricksonLopez.Outbox.Tests.Delivery;

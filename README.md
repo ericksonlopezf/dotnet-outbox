@@ -9,10 +9,12 @@ High-performance, zero-allocation, NativeAOT-ready Transactional Outbox and Idem
 [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox?style=for-the-badge&logo=nuget&logoColor=white&color=512BD4)](https://www.nuget.org/packages/EricksonLopez.Outbox)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/EricksonLopez.Outbox?style=for-the-badge&logo=nuget&logoColor=white&color=004880)](https://www.nuget.org/packages/EricksonLopez.Outbox)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET_8_%7C_9_%7C_10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET_10_LTS-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com)
 [![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen?style=for-the-badge)](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot)
 
-`EricksonLopez.Outbox` is an enterprise-grade, high-throughput, cloud-native implementation of the **Transactional Outbox** and **Idempotent Inbox** patterns targeting **.NET 8**, **.NET 9**, and **.NET 10**. Engineered for zero heap allocations on the hot path, NativeAOT compilation, and strict compile-time safety via Roslyn Analyzers, it completely eliminates the _Dual-Write Problem_ and guarantees resilient _At-Least-Once Delivery_ across heterogeneous databases and message brokers without distributed transactions.
+---
+
+`EricksonLopez.Outbox` implements the **Transactional Outbox** and **Idempotent Inbox** patterns for **.NET 10 LTS** (`net10.0`). Engineered for zero heap allocations on the hot path, NativeAOT compilation, and strict compile-time safety via Roslyn Analyzers, it completely eliminates the _Dual-Write Problem_ and guarantees resilient _At-Least-Once Delivery_ across heterogeneous databases and message brokers without distributed transactions.
 
 ---
 
@@ -70,7 +72,7 @@ In distributed architectures, persisting domain state changes while publishing m
 - **Optimistic Consumer Deduplication (Inbox)**: The standalone `EricksonLopez.Inbox` engine intercepts incoming messages and atomically registers unique message fingerprints (`INSERT ... ON CONFLICT DO NOTHING`), guaranteeing idempotent execution without locking.
 - **Near-Zero-Allocation Hot Path**: Utilizes `sealed class OutboxMessageBuilder<T>` (with `ArrayPool<MetadataEntry>` buffer pooling and deterministic `Dispose()`, see [ADR-037](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/adr/037-outboxmessagebuilder-sealed-class-rationale.md)), `public sealed record OutboxMessage` (see [ADR-012](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/adr/012-outboxmessage-positional-ctor-breaking-change.md)), `[ThreadStatic] ArrayPoolBufferWriter<byte>`, and `ValueTask` across the entire pipeline for a minimal-allocation hot path (**448 B measured** in benchmarks — the `[ThreadStatic]` serialization buffer is fully amortized in steady-state; see [Benchmarks](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/benchmark-results.md)).
 - **NativeAOT-First & Compile-Time Safety**: Zero runtime reflection. Type aliases are resolved in **~1.4 ns** via `FrozenDictionary`, and payload serialization is strictly handled by `System.Text.Json` Source Generators.
-- **Adaptive Poller & Non-Blocking Bounded Channels**: Employs `System.Threading.Channels` with backpressure and adaptive polling (snaps to 0ms interval under load, backs off exponentially when idle) alongside database-native lock skipping (`SKIP LOCKED`, `READPAST`) for seamless multi-pod Kubernetes horizontal scaling.
+- **Adaptive Poller & Non-Blocking Bounded Channels**: Employs `System.Threading.Channels` with backpressure and adaptive polling (snaps to 0ms interval under load, backs off exponentially when idle) alongside database-native lock skipping (`SKIP LOCKED`, `READPAST`) for lock-free multi-pod horizontal scaling.
 - **Dead-Letter Queue (DLQ) & Automated Stale Lease Recovery**: Poison messages are safely quarantined to `IDeadLetterRepository` without blocking healthy queues, while crashed instances are automatically recovered via `ReclaimStaleMessagesAsync`.
 
 ---
@@ -85,24 +87,31 @@ In distributed architectures, persisting domain state changes while publishing m
 - 📥 **Standalone Idempotent Inbox Engine**: Independent consumer deduplication library (`EricksonLopez.Inbox`) and HTTP `Idempotency-Key` endpoint filters for ASP.NET Core.
 - 📊 **Native OpenTelemetry Observability**: Zero-allocation structured logging via `[LoggerMessage]`, standard W3C `TraceContext` propagation, and BCL `System.Diagnostics.Metrics`.
 - 🛡️ **Compile-Time Roslyn Analyzers**: Ships with 13 custom analyzers (`OUTBOX001`–`OUTBOX013`) and automated CodeFix providers to prevent architectural anti-patterns in the IDE.
-- 🔌 **Modular Ecosystem with 36 Packages**: Pluggable storage providers (7 SQL/NoSQL engines), broker publishers (8 transports), binary serializers (Protobuf, MessagePack), and enterprise framework adapters (MassTransit, Mediator, NServiceBus, Rebus, Brighter, Dapr, Aspire).
+- 🔌 **Modular Ecosystem with 44 Packages**: Pluggable Outbox storage providers (8 SQL/NoSQL/ORM packages), physical broker publishers (8 transports), physically separated two-phase Inbox deduplication family (11 packages across 7 SQL/ORM engines, ASP.NET Core, and Events), dedicated `EricksonLopez.Outbox.Testing` harness, W3C OpenTelemetry trace propagation, binary serializers (Protobuf, MessagePack), and enterprise framework adapters (MassTransit, Mediator, MediatR, NServiceBus, Rebus, Brighter, Dapr, Aspire).
 
 ---
 
 ## 📦 Ecosystem
 
-The `EricksonLopez.Outbox` ecosystem is partitioned into 36 modular, fine-grained NuGet packages:
+The `EricksonLopez.Outbox` & `EricksonLopez.Inbox` ecosystem is partitioned into 44 modular, fine-grained NuGet packages:
 
 | Package | Version | Description |
 |---|---|---|
-| [`EricksonLopez.Outbox`](https://www.nuget.org/packages/EricksonLopez.Outbox) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox) | Core outbox engine, background dispatcher daemon, retry pipeline, and testing harness |
-| [`EricksonLopez.Outbox.Abstractions`](https://www.nuget.org/packages/EricksonLopez.Outbox.Abstractions) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Abstractions?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Abstractions) | Foundational client contracts (`IOutbox`, `IOutboxTransactionContext`, `OutboxMessageMetadata`) |
-| [`EricksonLopez.Inbox`](https://www.nuget.org/packages/EricksonLopez.Inbox) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox) | Standalone consumer idempotency and message deduplication engine (`IInboxStore`) |
-| [`EricksonLopez.Inbox.Abstractions`](https://www.nuget.org/packages/EricksonLopez.Inbox.Abstractions) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.Abstractions?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.Abstractions) | Foundational contracts for consumer idempotency and deduplication (`IdempotencyKey`) |
+| [`EricksonLopez.Outbox`](https://www.nuget.org/packages/EricksonLopez.Outbox) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox) | Core outbox engine, background dispatcher daemon, active lease renewal, and retry pipeline |
+| [`EricksonLopez.Outbox.Abstractions`](https://www.nuget.org/packages/EricksonLopez.Outbox.Abstractions) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Abstractions?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Abstractions) | Pure zero-dependency contracts (`IOutbox`, `OutboxMessage`, `IOutboxRepository`, `IOutboxTransactionContext`) |
+| [`EricksonLopez.Outbox.Testing`](https://www.nuget.org/packages/EricksonLopez.Outbox.Testing) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Testing?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Testing) | Developer test doubles, in-memory fenced outbox store, fake brokers, and fluent assertions |
+| [`EricksonLopez.Inbox`](https://www.nuget.org/packages/EricksonLopez.Inbox) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox) | Standalone two-phase consumer idempotency and message deduplication engine (`IInboxStore`) |
+| [`EricksonLopez.Inbox.Abstractions`](https://www.nuget.org/packages/EricksonLopez.Inbox.Abstractions) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.Abstractions?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.Abstractions) | Two-phase lease-fenced consumer idempotency contracts (`IInboxStore`, `InboxClaimResult`, `IInboxTransactionContext`) |
+| [`EricksonLopez.Inbox.AspNetCore`](https://www.nuget.org/packages/EricksonLopez.Inbox.AspNetCore) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.AspNetCore?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.AspNetCore) | ASP.NET Core HTTP `Idempotency-Key` endpoint filter with `409 Conflict` in-flight protection |
+| [`EricksonLopez.Inbox.Events`](https://www.nuget.org/packages/EricksonLopez.Inbox.Events) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.Events?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.Events) | Two-phase idempotent event handler pipeline integration (`IdempotentEventHandler<TEvent>`) |
+| [`EricksonLopez.Inbox.PostgreSql`](https://www.nuget.org/packages/EricksonLopez.Inbox.PostgreSql) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.PostgreSql?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.PostgreSql) | PostgreSQL Row-Level Security (RLS)-aware two-phase consumer Inbox & DLQ store (`Npgsql`) |
+| [`EricksonLopez.Inbox.SqlServer`](https://www.nuget.org/packages/EricksonLopez.Inbox.SqlServer) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.SqlServer?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.SqlServer) | SQL Server native two-phase consumer Inbox store (`Microsoft.Data.SqlClient`) |
+| [`EricksonLopez.Inbox.MySql`](https://www.nuget.org/packages/EricksonLopez.Inbox.MySql) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.MySql?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.MySql) | MySQL native two-phase consumer Inbox store (`MySqlConnector`) |
+| [`EricksonLopez.Inbox.MariaDb`](https://www.nuget.org/packages/EricksonLopez.Inbox.MariaDb) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.MariaDb?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.MariaDb) | MariaDB native two-phase consumer Inbox store (`MySqlConnector`) |
+| [`EricksonLopez.Inbox.Oracle`](https://www.nuget.org/packages/EricksonLopez.Inbox.Oracle) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.Oracle?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.Oracle) | Oracle Database native two-phase consumer Inbox store (`Oracle.ManagedDataAccess.Core`) |
+| [`EricksonLopez.Inbox.Sqlite`](https://www.nuget.org/packages/EricksonLopez.Inbox.Sqlite) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.Sqlite?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.Sqlite) | SQLite native two-phase consumer Inbox store (`Microsoft.Data.Sqlite`) |
+| [`EricksonLopez.Inbox.EntityFrameworkCore`](https://www.nuget.org/packages/EricksonLopez.Inbox.EntityFrameworkCore) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Inbox.EntityFrameworkCore?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Inbox.EntityFrameworkCore) | Entity Framework Core two-phase consumer Inbox store (`DbContext` integration) |
 | [`EricksonLopez.Outbox.Events`](https://www.nuget.org/packages/EricksonLopez.Outbox.Events) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Events?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Events) | Domain & integration events integration with `EricksonLopez.Events` (`OutboxEventPublisher`) |
-| [`EricksonLopez.Outbox.Inbox.Events`](https://www.nuget.org/packages/EricksonLopez.Outbox.Inbox.Events) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Inbox.Events?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Inbox.Events) | Idempotent event handler pipeline integration (`IdempotentEventHandler<TEvent>`) |
-| [`EricksonLopez.Outbox.Inbox`](https://www.nuget.org/packages/EricksonLopez.Outbox.Inbox) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Inbox?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Inbox) | Outbox-to-Inbox bridge deduplication filter |
-| [`EricksonLopez.Outbox.Inbox.AspNetCore`](https://www.nuget.org/packages/EricksonLopez.Outbox.Inbox.AspNetCore) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Inbox.AspNetCore?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Inbox.AspNetCore) | ASP.NET Core HTTP `Idempotency-Key` endpoint filter |
 | [`EricksonLopez.Outbox.EntityFrameworkCore`](https://www.nuget.org/packages/EricksonLopez.Outbox.EntityFrameworkCore) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.EntityFrameworkCore?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.EntityFrameworkCore) | Entity Framework Core `DbContext` integration and model builder extensions |
 | [`EricksonLopez.Outbox.Storage.PostgreSql`](https://www.nuget.org/packages/EricksonLopez.Outbox.Storage.PostgreSql) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Storage.PostgreSql?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Storage.PostgreSql) | PostgreSQL native storage provider (`Npgsql` with `FOR UPDATE SKIP LOCKED` & `UNNEST`) |
 | [`EricksonLopez.Outbox.Storage.SqlServer`](https://www.nuget.org/packages/EricksonLopez.Outbox.Storage.SqlServer) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Storage.SqlServer?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Storage.SqlServer) | SQL Server native storage provider (`Microsoft.Data.SqlClient` with `READPAST`) |
@@ -127,6 +136,7 @@ The `EricksonLopez.Outbox` ecosystem is partitioned into 36 modular, fine-graine
 | [`EricksonLopez.Outbox.Brighter`](https://www.nuget.org/packages/EricksonLopez.Outbox.Brighter) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Brighter?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Brighter) | Paramore.Brighter command processor producer adapter |
 | [`EricksonLopez.Outbox.Dapr`](https://www.nuget.org/packages/EricksonLopez.Outbox.Dapr) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Dapr?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Dapr) | Dapr Pub/Sub cloud-native broker adapter |
 | [`EricksonLopez.Outbox.Aspire`](https://www.nuget.org/packages/EricksonLopez.Outbox.Aspire) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Aspire?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Aspire) | .NET Aspire cloud-native component for metrics, tracing, and health checks |
+| [`EricksonLopez.Outbox.OpenTelemetry`](https://www.nuget.org/packages/EricksonLopez.Outbox.OpenTelemetry) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.OpenTelemetry?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.OpenTelemetry) | W3C `traceparent` / `tracestate` distributed trace propagator (`OutboxW3CTracePropagator`) |
 | [`EricksonLopez.Outbox.Serialization.Protobuf`](https://www.nuget.org/packages/EricksonLopez.Outbox.Serialization.Protobuf) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Serialization.Protobuf?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Serialization.Protobuf) | Binary serializer using Protocol Buffers (`protobuf-net`) |
 | [`EricksonLopez.Outbox.Serialization.MessagePack`](https://www.nuget.org/packages/EricksonLopez.Outbox.Serialization.MessagePack) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.Serialization.MessagePack?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.Serialization.MessagePack) | Binary serializer using MessagePack (`MessagePack-CSharp`) |
 | [`EricksonLopez.Outbox.SourceGenerators`](https://www.nuget.org/packages/EricksonLopez.Outbox.SourceGenerators) | [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.Outbox.SourceGenerators?style=flat-square)](https://www.nuget.org/packages/EricksonLopez.Outbox.SourceGenerators) | Incremental Roslyn source generator for compile-time type mapping |
@@ -136,7 +146,7 @@ The `EricksonLopez.Outbox` ecosystem is partitioned into 36 modular, fine-graine
 
 ## 📚 Documentation
 
-> 🌐 **Official Documentation Hub:** [https://github.com/ericksonlopezf/dotnet-outbox/tree/main/docs](https://github.com/ericksonlopezf/dotnet-outbox/tree/main/docs)
+> 🌐 **Official Portal & Documentation Hubs:** [EricksonLopez.Outbox Library Landing](https://ericksonlopez.dev/libraries/outbox/) · [Conceptual Docs](https://ericksonlopez.dev/docs/outbox/) · [API Reference](https://ericksonlopez.dev/api-reference/outbox/) · [GitHub Docs](https://github.com/ericksonlopezf/dotnet-outbox/tree/main/docs)
 
 ### 🎓 Step-by-Step Interactive Showcase (Levels 00 to 13)
 
@@ -160,11 +170,12 @@ The `EricksonLopez.Outbox` ecosystem is partitioned into 36 modular, fine-graine
 ### 📖 Technical Reference & Architecture Guides
 
 - [**Architecture & Invariants**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/architecture.md) — Complete architectural blueprint, system layers, and concurrency models.
-- [**Architectural Decision Records (ADRs)**](https://github.com/ericksonlopezf/dotnet-outbox/tree/main/docs/adr) — Authoritative index of ADRs (ADR-001 through ADR-037) and design rationale.
+- [**Architectural Decision Records (ADRs)**](https://github.com/ericksonlopezf/dotnet-outbox/tree/main/docs/adr) — Authoritative index of ADRs (`ADR-001` through `ADR-039`, plus `REJECT-005`) and design rationale.
 - [**Public API Reference Guide**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/api-reference.md) — Exhaustive Microsoft Learn-style API documentation.
 - [**Cookbook & Recipes**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/cookbook.md) — Ready-to-use production recipes for ADO.NET, EF Core, batching, and inbox filters.
 - [**Comparative Analysis**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/comparative-analysis.md) — Objective evaluation across 19 technical axes vs MassTransit, Wolverine, CAP, and NServiceBus.
 - [**Performance & Benchmarks**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/benchmark-results.md) — Reproducible BenchmarkDotNet results, competitor timings, and allocation matrices.
+- [**Performance Overview**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/performance.md) — Core performance architecture, database tuning, and zero-allocation serialization overview.
 - [**Performance Tuning Guide**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/performance-guide.md) — Practical guide to zero-allocation pipelines, index optimization, and buffer tuning.
 - [**Quality Gates & Code Analysis**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/quality-gates.md) — Stryker mutation testing thresholds, SonarCloud analysis, and NativeAOT compiler gates.
 - [**Compatibility Matrix**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/compatibility-matrix.md) — .NET TFM support policies, storage engine matrices, and broker compatibility.
@@ -174,44 +185,40 @@ The `EricksonLopez.Outbox` ecosystem is partitioned into 36 modular, fine-graine
 - [**CI/CD Pipeline Guide**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/ci-cd.md) — GitHub Actions workflow specifications, NativeAOT smoke tests, and OIDC publishing.
 - [**Migration Guide**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/migration-guide.md) — Step-by-step migration from MassTransit Outbox, CAP, or legacy MediatR.
 - [**Troubleshooting & FAQ**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/troubleshooting.md) — In-depth diagnostic solutions for common production pitfalls.
-- [**Repository Inventory**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/repository-inventory.md) — Exhaustive listing of all 36 projects, test suites, and third-party dependencies.
+- [**Repository Inventory**](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/repository-inventory.md) — Exhaustive listing of all 44 packages, test suites, and third-party dependencies.
 
 ---
 
 ## 📥 Installation
 
-Install the required core package and your chosen storage provider and broker publisher via the .NET CLI:
+Install the core packages, storage providers, broker publishers, and tooling via the .NET CLI:
 
 ### 1. Core Package (Required)
 
 ```bash
+# Core Outbox engine & abstractions
 dotnet add package EricksonLopez.Outbox
 dotnet add package EricksonLopez.Outbox.Abstractions
+
+# Standalone Consumer Idempotency & Inbox contracts
+dotnet add package EricksonLopez.Inbox
+dotnet add package EricksonLopez.Inbox.Abstractions
 ```
 
-### 2. Choose Storage Provider (Select 1)
+### 2. Optional Framework, Storage & Integration Packages
 
 ```bash
-# PostgreSQL (Raw ADO.NET with SKIP LOCKED & UNNEST)
+# Storage Providers (select your persistence engine)
 dotnet add package EricksonLopez.Outbox.Storage.PostgreSql
-
-# SQL Server (Raw ADO.NET with UPDLOCK & READPAST)
 dotnet add package EricksonLopez.Outbox.Storage.SqlServer
-
-# Entity Framework Core Integration
 dotnet add package EricksonLopez.Outbox.EntityFrameworkCore
-
-# MySQL / MariaDB / Oracle / SQLite / MongoDB
 dotnet add package EricksonLopez.Outbox.Storage.MySql
 dotnet add package EricksonLopez.Outbox.Storage.MariaDb
 dotnet add package EricksonLopez.Outbox.Storage.Oracle
 dotnet add package EricksonLopez.Outbox.Storage.Sqlite
 dotnet add package EricksonLopez.Outbox.Storage.MongoDb
-```
 
-### 3. Choose Message Broker Publisher (Select 1 or more)
-
-```bash
+# Message Broker Publishers (select 1 or more)
 dotnet add package EricksonLopez.Outbox.Brokers.RabbitMQ
 dotnet add package EricksonLopez.Outbox.Brokers.Kafka
 dotnet add package EricksonLopez.Outbox.Brokers.AzureServiceBus
@@ -220,23 +227,43 @@ dotnet add package EricksonLopez.Outbox.Brokers.AwsSqs
 dotnet add package EricksonLopez.Outbox.Brokers.GooglePubSub
 dotnet add package EricksonLopez.Outbox.Brokers.Nats
 dotnet add package EricksonLopez.Outbox.Brokers.RedisStreams
-```
 
-### 4. Optional Idempotent Inbox & Framework Integrations
-
-```bash
-# Standalone Consumer Idempotency & Inbox Deduplication
-dotnet add package EricksonLopez.Inbox
-dotnet add package EricksonLopez.Outbox.Inbox.AspNetCore
-
-# Enterprise Framework Adapters
+# Enterprise Framework Adapters, Events & Binary Serialization
+dotnet add package EricksonLopez.Outbox.Events
 dotnet add package EricksonLopez.Outbox.Mediator
 dotnet add package EricksonLopez.Outbox.MassTransit
+dotnet add package EricksonLopez.Outbox.NServiceBus
+dotnet add package EricksonLopez.Outbox.Rebus
+dotnet add package EricksonLopez.Outbox.Brighter
+dotnet add package EricksonLopez.Outbox.Dapr
 dotnet add package EricksonLopez.Outbox.Aspire
-
-# High-Performance Binary Serialization
+dotnet add package EricksonLopez.Outbox.OpenTelemetry
 dotnet add package EricksonLopez.Outbox.Serialization.Protobuf
 dotnet add package EricksonLopez.Outbox.Serialization.MessagePack
+# Legacy transitional bridge (non-AOT; prefer EricksonLopez.Outbox.Mediator):
+# dotnet add package EricksonLopez.Outbox.MediatR
+
+# Two-Phase Consumer Inbox Storage & Integration Adapters
+dotnet add package EricksonLopez.Inbox.PostgreSql
+dotnet add package EricksonLopez.Inbox.SqlServer
+dotnet add package EricksonLopez.Inbox.EntityFrameworkCore
+dotnet add package EricksonLopez.Inbox.MySql
+dotnet add package EricksonLopez.Inbox.MariaDb
+dotnet add package EricksonLopez.Inbox.Oracle
+dotnet add package EricksonLopez.Inbox.Sqlite
+dotnet add package EricksonLopez.Inbox.AspNetCore
+dotnet add package EricksonLopez.Inbox.Events
+```
+
+### 3. Analyzers, Source Generators & Testing Packages
+
+```bash
+# Compile-time Roslyn Source Generators & Diagnostic Analyzers (OUTBOX001-OUTBOX013)
+dotnet add package EricksonLopez.Outbox.SourceGenerators
+dotnet add package EricksonLopez.Outbox.Analyzers
+
+# In-memory fenced outbox store, fake brokers, and fluent test assertions
+dotnet add package EricksonLopez.Outbox.Testing
 ```
 
 ---
@@ -256,6 +283,7 @@ namespace MyApp.Contracts;
 
 [OutboxMessage("order.created.v1")]
 public sealed record OrderCreatedEvent(
+    Guid Id,
     Guid OrderId,
     string CustomerId,
     decimal TotalAmount,
@@ -270,9 +298,10 @@ public partial class AppJsonSerializerContext : JsonSerializerContext;
 
 ```csharp
 using EricksonLopez.Outbox;
+using EricksonLopez.Outbox.Hosting;
 using EricksonLopez.Outbox.Serialization;
 using EricksonLopez.Outbox.Storage.PostgreSql;
-using EricksonLopez.Outbox.Brokers.RabbitMQ;
+using EricksonLopez.Outbox.RabbitMQ;
 using MyApp.Contracts;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -289,7 +318,7 @@ builder.Services.AddOutbox(options =>
 });
 
 // 2. Register Storage Provider (PostgreSQL Raw ADO.NET)
-builder.Services.AddScoped<IOutboxRepository, PostgreSqlOutboxRepository>();
+builder.Services.AddSingleton<IOutboxRepository, PostgreSqlOutboxRepository>();
 
 // 3. Register Broker Publisher (RabbitMQ)
 builder.Services.AddSingleton<IBrokerPublisher, RabbitMQBrokerPublisher>();
@@ -342,7 +371,7 @@ public sealed class OrderService
         await cmd.ExecuteNonQueryAsync(ct);
 
         // 2. Store outbox message in the exact same transaction context
-        var @event = new OrderCreatedEvent(orderId, customerId, total, DateTimeOffset.UtcNow);
+        var @event = new OrderCreatedEvent(Guid.NewGuid(), orderId, customerId, total, DateTimeOffset.UtcNow);
         await _outbox.StoreAsync(@event, tx.ToOutboxContext(), ct);
 
         // 3. Commit atomically — both writes succeed or both rollback
@@ -364,43 +393,38 @@ await _outbox.Publish(@event)
     .StoreAsync(ct);
 ```
 
-### 5. Deduplicate Consumer Execution with the Idempotent Inbox
+### 5. Deduplicate Consumer Execution with the Two-Phase Idempotent Inbox
 
 ```csharp
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.Inbox;
-using EricksonLopez.Outbox.Idempotency;
-using EricksonLopez.Outbox.Persistence;
+using EricksonLopez.Inbox.Persistence;
 using MyApp.Contracts;
 
+[InboxConsumer("order.created.v1")]
 public sealed class OrderCreatedConsumer
 {
-    private readonly IInboxIdempotencyChecker _inboxChecker;
+    private readonly IIdempotencyChecker _idempotencyChecker;
 
-    public OrderCreatedConsumer(IInboxIdempotencyChecker inboxChecker)
+    public OrderCreatedConsumer(IIdempotencyChecker idempotencyChecker)
     {
-        _inboxChecker = inboxChecker;
+        _idempotencyChecker = idempotencyChecker;
     }
 
     public async Task HandleAsync(
         OrderCreatedEvent message,
         string messageId,
-        IOutboxTransactionContext transaction,
+        IInboxTransactionContext transaction,
         CancellationToken ct)
     {
-        // Atomically checks unique key within the transaction; returns false if already processed
-        if (!await _inboxChecker.ShouldProcessAsync(
-                messageId,
-                consumerId: "order-billing-service",
-                transaction,
-                ct))
-        {
-            return; // Duplicate delivery safely skipped
-        }
-
-        // Execute critical idempotent business logic
-        await ProcessBillingAsync(message, ct);
+        // Atomically claims lease (InProgress), executes handler once, and marks Completed
+        await _idempotencyChecker.ExecuteIdempotentlyAsync(
+            messageId: messageId,
+            consumerName: "order-billing-service",
+            handler: token => new ValueTask(ProcessBillingAsync(message, token)),
+            transaction: transaction,
+            cancellationToken: ct);
     }
 
     private static Task ProcessBillingAsync(OrderCreatedEvent message, CancellationToken ct) => Task.CompletedTask;
@@ -422,7 +446,7 @@ using EricksonLopez.Outbox.Persistence;
 using Npgsql;
 
 public sealed record CreateProductCommand(Guid ProductId, string Sku, decimal Price);
-public sealed record ProductCreatedEvent(Guid ProductId, string Sku, decimal Price);
+public sealed record ProductCreatedEvent(Guid Id, Guid ProductId, string Sku, decimal Price);
 
 public sealed class CreateProductCommandHandler
 {
@@ -448,7 +472,7 @@ public sealed class CreateProductCommandHandler
         await cmd.ExecuteNonQueryAsync(ct);
 
         await _outbox.StoreAsync(
-            new ProductCreatedEvent(command.ProductId, command.Sku, command.Price),
+            new ProductCreatedEvent(Guid.NewGuid(), command.ProductId, command.Sku, command.Price),
             tx.ToOutboxContext(),
             ct);
 
@@ -516,7 +540,7 @@ public sealed class TelemetryBatchService
         IOutboxTransactionContext txContext,
         CancellationToken ct)
     {
-        // Inserts contiguous memory slice via single SQL UNNEST batch (0 bytes heap allocated)
+        // Inserts contiguous memory slice via pooled ArrayPool<OutboxMessage> and single SQL UNNEST batch
         await _outbox.StoreAsync(telemetrySlice, txContext, ct);
     }
 }
@@ -551,15 +575,17 @@ await _outbox.Publish(reminderEvent)
 ### Use Case 5: ASP.NET Core HTTP `Idempotency-Key` Endpoint Filter
 
 ```csharp
-using EricksonLopez.Outbox.Inbox;
-using EricksonLopez.Outbox.Inbox.AspNetCore;
+using EricksonLopez.Inbox;
+using EricksonLopez.Inbox.AspNetCore;
+using EricksonLopez.Inbox.PostgreSql;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Register consumer inbox deduplication filter
-builder.Services.AddInboxDeduplication();
+// Register two-phase Inbox store and core idempotency services
+builder.Services.AddInbox();
+builder.Services.AddPostgreSqlInbox();
 
 var app = builder.Build();
 
@@ -573,8 +599,9 @@ app.MapPost("/api/checkout", async (CheckoutRequest request) =>
 ### Use Case 6: MassTransit / Mediator Pipeline Consumer Deduplication
 
 ```csharp
+using System.Threading;
 using System.Threading.Tasks;
-using EricksonLopez.Outbox.Inbox;
+using EricksonLopez.Inbox;
 using MassTransit;
 
 public sealed class ProcessPaymentConsumer : IConsumer<ProcessPaymentCommand>
@@ -585,7 +612,7 @@ public sealed class ProcessPaymentConsumer : IConsumer<ProcessPaymentCommand>
 
     public async Task Consume(ConsumeContext<ProcessPaymentCommand> context)
     {
-        // Atomically executes handler only if this message has not been processed
+        // Atomically claims lease, executes handler once, and marks Completed (or throws InboxMessageInProgressException)
         await _inboxFilter.ExecuteIdempotentlyAsync(
             messageId: context.MessageId.ToString()!,
             consumerName: nameof(ProcessPaymentConsumer),
@@ -654,7 +681,7 @@ These properties are configured inside `options.ConfigureRuntimeOptions(ro => { 
 
 ### OpenTelemetry & Diagnostics
 
-`EricksonLopez.Outbox` integrates seamlessly with OpenTelemetry, publishing native BCL `System.Diagnostics.Metrics` and `ActivitySource` traces:
+`EricksonLopez.Outbox` exports native OpenTelemetry telemetry, publishing native BCL `System.Diagnostics.Metrics` and `ActivitySource` traces:
 
 ```csharp
 using OpenTelemetry.Metrics;
@@ -703,19 +730,19 @@ The `EricksonLopez.Outbox.Analyzers` package enforces compile-time architectural
 
 | Diagnostic ID | Severity | Category | Description | CodeFix |
 |---|:---:|---|---|:---:|
-| `OUTBOX001` | **Error** | Architecture | Event class missing `[OutboxMessage]` attribute | ✅ Yes |
-| `OUTBOX002` | **Error** | Reliability | Message stored without active transaction context | ✅ Yes |
-| `OUTBOX003` | **Warning** | Design | Invalid message type alias formatting | ✅ Yes |
-| `OUTBOX004` | **Error** | Design | Outbox message type must not be an abstract class | ❌ No |
-| `OUTBOX005` | **Error** | Serialization | Missing public parameterless ctor or init accessors | ✅ Yes |
-| `OUTBOX006` | **Error** | Usage | Invalid attribute target usage | ❌ No |
-| `OUTBOX007` | **Warning** | Configuration | Incompatible broker configuration parameters | ❌ No |
-| `OUTBOX008` | **Error** | Reliability | Unsafe async fire-and-forget inside handlers | ✅ Yes |
-| `OUTBOX009` | **Warning** | Performance | Redundant serializer registration detected | ✅ Yes |
-| `OUTBOX010` | **Error** | Lifecycle | Transaction context lifetime mismatch | ❌ No |
-| `OUTBOX011` | **Warning** | Reliability | Stale lease timeout configured too low (< 30s) | ✅ Yes |
-| `OUTBOX012` | **Warning** | Idempotency | Missing idempotency configuration on consumer handler | ✅ Yes |
-| `OUTBOX013` | **Error** | NativeAOT | Missing `[JsonSerializable]` attribute in serialization context | ✅ Yes |
+| `OUTBOX001` | **Error** | Design | Outbox message type is missing a public `Guid Id` property | ✅ Yes |
+| `OUTBOX002` | **Error** | Usage | Type stored via Outbox is missing `[OutboxMessage("alias")]` attribute | ✅ Yes |
+| `OUTBOX003` | **Warning** | Reliability | Consumer message handler is not decorated with `[InboxConsumer]` / `[IdempotentConsumer]` | ✅ Yes |
+| `OUTBOX004` | **Warning** | Configuration | Potentially infinite or invalid retry policy (`MaxAttempts <= 0` or `> 100`) | ✅ Yes |
+| `OUTBOX005` | **Error** | Configuration | `AddOutbox(...)` invoked without configuring a `JsonSerializerContext` or serializer | ✅ Yes |
+| `OUTBOX006` | **Warning** | Usage | `IIntegrationEvent` implementer missing `[OutboxMessage("alias")]` attribute | ✅ Yes |
+| `OUTBOX007` | **Warning** | Reliability | `StoreAsync` / `EnqueueAsync` called with a `null` or `default` transaction context | ✅ Yes |
+| `OUTBOX008` | **Error** | Usage | `OutboxMessageBuilder<T>` returned by `Publish(...)` abandoned without calling `StoreAsync` | ❌ No |
+| `OUTBOX009` | **Warning** | Configuration | `MaxRetryCount` configured to `0` (disables transient fault tolerance) | ❌ No |
+| `OUTBOX010` | **Error** | Usage | Fluent builder `.StoreAsync()` called without prior `.WithTransaction(...)` | ❌ No |
+| `OUTBOX011` | **Warning** | Reliability | `ReclaimTimeout` configured below 30 seconds (risk of premature lease stealing) | ❌ No |
+| `OUTBOX012` | **Error** | Reliability | `IBrokerPublisher.PublishRawAsync` returns `default(DispatchResult)` or `new DispatchResult()` | ❌ No |
+| `OUTBOX013` | **Error** | Configuration | `[OutboxMessage]` type missing `[JsonSerializable(typeof(T))]` in `JsonSerializerContext` | ❌ No |
 
 ---
 
@@ -829,32 +856,63 @@ Code coverage alone is insufficient for mission-critical transactional infrastru
 
 ### .NET Support Policy
 
-This library supports only .NET frameworks with **active official support from Microsoft**:
+All runtime, storage, broker, bridge, and testing packages target pure **.NET 10 LTS** (`net10.0`), while Roslyn compiler tooling packages target `netstandard2.0`:
 
 | Framework | Type | Microsoft Support End Date | Status |
 |---|---|---|:---:|
-| **.NET 8** | LTS | November 10, 2026 | ✅ Supported |
-| **.NET 9** | STS | November 10, 2026 | ✅ Supported |
-| **.NET 10** | LTS | November 2028 | ✅ Supported |
+| **.NET 10** (`net10.0`) | LTS | November 2028 | ✅ Supported |
+| **.NET Standard 2.0** (`netstandard2.0`) | Roslyn Tooling (`Analyzers`, `SourceGenerators`) | Host IDE / SDK | ✅ Supported |
 
 ### Package Compatibility Matrix
 
-| Package Category | Packages | .NET 8.0 | .NET 9.0 | .NET 10.0 | NativeAOT Ready | Trimmable |
-|---|---|:---:|:---:|:---:|:---:|:---:|
-| **Core Outbox** | `EricksonLopez.Outbox`, `Abstractions` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Standalone Inbox** | `EricksonLopez.Inbox`, `Abstractions`, `Bridge` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Events Integration** | `Outbox.Events`, `Outbox.Inbox.Events` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **HTTP Idempotency** | `Outbox.Inbox.AspNetCore` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Storage Providers** | `Storage.*` (all 7 engines) | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **EF Core Provider** | `EntityFrameworkCore` | ✅ | ✅ | ✅ | ⚠️ (EF Core limitation) | ✅ |
-| **Broker Publishers** | `Brokers.*` (all 8 brokers) | ✅ | ✅ | ✅ | ⚠️ (Broker SDK dependent) | ✅ |
-| **Mediator Adapter** | `Outbox.Mediator` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **MediatR Adapter** | `Outbox.MediatR` | ✅ | ✅ | ✅ | ❌ (Legacy non-AOT) | ❌ |
-| **Enterprise Buses** | `NServiceBus`, `Rebus`, `Brighter`, `Dapr` | ✅ | ✅ | ✅ | ⚠️ (Host dependent) | ✅ |
-| **Aspire Integration**| `Outbox.Aspire` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Binary Serializers**| `Protobuf`, `MessagePack` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Source Generators** | `SourceGenerators` | `netstandard2.0` | `netstandard2.0` | `netstandard2.0` | N/A (compile tool) | N/A |
-| **Roslyn Analyzers** | `Analyzers` | `netstandard2.0` | `netstandard2.0` | `netstandard2.0` | N/A (dev tool) | N/A |
+All 44 packable `src/` packages with their exact `<PackageId>`, target framework, and Native AOT / trimming status:
+
+| Package | Target Framework | NativeAOT Ready | Trimmable | Notes |
+|---|:---:|:---:|:---:|---|
+| `EricksonLopez.Outbox` | `net10.0` | ✅ | ✅ | Core outbox engine & dispatcher |
+| `EricksonLopez.Outbox.Abstractions` | `net10.0` | ✅ | ✅ | Zero-dependency outbox contracts |
+| `EricksonLopez.Outbox.Testing` | `net10.0` | ✅ | ✅ | In-memory fenced test harness |
+| `EricksonLopez.Outbox.Events` | `net10.0` | ✅ | ✅ | `EricksonLopez.Events` integration |
+| `EricksonLopez.Outbox.EntityFrameworkCore` | `net10.0` | ❌ | ❌ | EF Core reflection (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Storage.PostgreSql` | `net10.0` | ✅ | ✅ | `Npgsql` (`SKIP LOCKED` + `UNNEST`) |
+| `EricksonLopez.Outbox.Storage.SqlServer` | `net10.0` | ❌ | ❌ | `Microsoft.Data.SqlClient` (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Storage.MySql` | `net10.0` | ✅ | ✅ | `MySqlConnector` (`SKIP LOCKED`) |
+| `EricksonLopez.Outbox.Storage.MariaDb` | `net10.0` | ✅ | ✅ | `MySqlConnector` (`SKIP LOCKED`) |
+| `EricksonLopez.Outbox.Storage.Oracle` | `net10.0` | ❌ | ❌ | `Oracle.ManagedDataAccess.Core` (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Storage.Sqlite` | `net10.0` | ✅ | ✅ | `Microsoft.Data.Sqlite` |
+| `EricksonLopez.Outbox.Storage.MongoDb` | `net10.0` | ❌ | ❌ | `MongoDB.Driver` (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Brokers.RabbitMQ` | `net10.0` | ✅ | ✅ | `RabbitMQ.Client` 7.x |
+| `EricksonLopez.Outbox.Brokers.Kafka` | `net10.0` | ✅ | ✅ | `Confluent.Kafka` 2.x |
+| `EricksonLopez.Outbox.Brokers.AzureServiceBus` | `net10.0` | ✅ | ✅ | `Azure.Messaging.ServiceBus` 7.x |
+| `EricksonLopez.Outbox.Brokers.AzureEventHubs` | `net10.0` | ✅ | ✅ | `Azure.Messaging.EventHubs` 5.x |
+| `EricksonLopez.Outbox.Brokers.AwsSqs` | `net10.0` | ✅ | ✅ | `AWSSDK.SQS` 3.x |
+| `EricksonLopez.Outbox.Brokers.GooglePubSub` | `net10.0` | ❌ | ❌ | `Google.Protobuf` (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Brokers.Nats` | `net10.0` | ✅ | ✅ | `NATS.Client.Core` 2.x |
+| `EricksonLopez.Outbox.Brokers.RedisStreams` | `net10.0` | ✅ | ✅ | `StackExchange.Redis` 2.x |
+| `EricksonLopez.Outbox.MassTransit` | `net10.0` | ❌ | ❌ | Host dependent (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Mediator` | `net10.0` | ✅ | ✅ | Source-generated `EricksonLopez.Mediator` adapter |
+| `EricksonLopez.Outbox.MediatR` | `net10.0` | ❌ | ❌ | Legacy non-AOT adapter ([ADR-036](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/adr/036-legacy-mediatr-adapter-non-aot-deprecation.md)) |
+| `EricksonLopez.Outbox.NServiceBus` | `net10.0` | ❌ | ❌ | Host dependent (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Rebus` | `net10.0` | ❌ | ❌ | Host dependent (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Brighter` | `net10.0` | ❌ | ❌ | Host dependent (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Dapr` | `net10.0` | ❌ | ❌ | Host dependent (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Aspire` | `net10.0` | ✅ | ✅ | .NET Aspire component |
+| `EricksonLopez.Outbox.OpenTelemetry` | `net10.0` | ✅ | ✅ | W3C `traceparent` / `tracestate` propagator |
+| `EricksonLopez.Outbox.Serialization.Protobuf` | `net10.0` | ❌ | ❌ | Dynamic emit/reflection (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.Serialization.MessagePack` | `net10.0` | ❌ | ❌ | Dynamic emit/reflection (`IsAotCompatible=false`) |
+| `EricksonLopez.Outbox.SourceGenerators` | `netstandard2.0` | N/A | N/A | Compile-time Roslyn source generator |
+| `EricksonLopez.Outbox.Analyzers` | `netstandard2.0` | N/A | N/A | Compile-time Roslyn analyzer (`OUTBOX001`–`OUTBOX013`) |
+| `EricksonLopez.Inbox` | `net10.0` | ✅ | ✅ | Standalone two-phase Inbox engine |
+| `EricksonLopez.Inbox.Abstractions` | `net10.0` | ✅ | ✅ | Two-phase lease-fenced Inbox contracts |
+| `EricksonLopez.Inbox.AspNetCore` | `net10.0` | ✅ | ✅ | HTTP `Idempotency-Key` endpoint filter |
+| `EricksonLopez.Inbox.Events` | `net10.0` | ✅ | ✅ | Idempotent event handler deduplication |
+| `EricksonLopez.Inbox.PostgreSql` | `net10.0` | ✅ | ✅ | PostgreSQL RLS-aware two-phase Inbox store |
+| `EricksonLopez.Inbox.SqlServer` | `net10.0` | ❌ | ❌ | SQL Server two-phase Inbox store (`IsAotCompatible=false`) |
+| `EricksonLopez.Inbox.MySql` | `net10.0` | ✅ | ✅ | MySQL two-phase Inbox store |
+| `EricksonLopez.Inbox.MariaDb` | `net10.0` | ✅ | ✅ | MariaDB two-phase Inbox store |
+| `EricksonLopez.Inbox.Oracle` | `net10.0` | ❌ | ❌ | Oracle two-phase Inbox store (`IsAotCompatible=false`) |
+| `EricksonLopez.Inbox.Sqlite` | `net10.0` | ✅ | ✅ | SQLite two-phase Inbox store |
+| `EricksonLopez.Inbox.EntityFrameworkCore` | `net10.0` | ❌ | ❌ | EF Core two-phase Inbox store (`IsAotCompatible=false`) |
 
 ### Storage Providers Matrix
 
@@ -883,9 +941,19 @@ This library supports only .NET frameworks with **active official support from M
 
 ---
 
-> 🛡️ **Target Framework & Lifecycle Policy**: First-class multi-targeting across `.NET 10` (Modern LTS), `.NET 9` (STS), and `.NET 8` (Enterprise LTS) — along with `.NET Standard 2.0` for Roslyn analyzers and source generators — is actively maintained. Full backward compatibility is guaranteed until Microsoft officially reaches End-of-Life (EOL) for .NET 8 and .NET 9 in November 2026, at which milestone the ecosystem will transition to .NET 10 and .NET 11.
+> **Target Framework & Lifecycle Policy**: Pure `.NET 10` (`net10.0` Modern LTS) runtime floor with zero legacy polyfills and 100% Native AOT & trimming compliance — alongside `.NET Standard 2.0` (`netstandard2.0`) exclusively for Roslyn analyzers and incremental source generators.
 
 ## 🏛️ Architecture & Design Principles
+
+### Distributed Systems Invariants & Guarantees
+
+| Dimension | Transactional Outbox (`IOutbox`) | Two-Phase Idempotent Inbox (`IInboxStore`) |
+|---|---|---|
+| **(a) Preconditions** | Active uncommitted DB transaction (`IOutboxTransactionContext`), `[OutboxMessage]` alias registered, payload `<= MaxPayloadSizeInBytes`, headers `<= MaxHeaderSizeInBytes`. | Non-empty `messageId` and `consumerName`, valid active transaction context (for DB-atomic completion), positive `leaseDuration` / retention TTL. |
+| **(b) Consistency Boundary** | **ACID atomic persistence** with domain state in the producer database; external broker dispatch is strictly **`at-least-once`** (physical network sends cannot share an ACID commit with the DB). | **Effectively-once** execution per `(messageId, consumerName)` inside the transactional Inbox store (`TryClaimAsync` → `CompleteAsync`) via atomic `INSERT ... ON CONFLICT` / unique constraints. |
+| **(c) Failure Model** | Producer validation/size breaches throw guard or `Outbox*Exception` before commit; broker dispatch returns `DispatchResult` (`Ok`, `FailAndRetry` with backoff, or `FailFatal` sanitized to `IDeadLetterRepository`). | `InFlightConflict` fails fast or triggers `InboxMessageInProgressException` (`409 Conflict` in `Inbox.AspNetCore`) so brokers nack/retry; handler failures call `ReleaseAsync` so redelivery succeeds; poison messages escalate to `IInboxDeadLetterStore`. |
+| **(d) Temporal & Lease Semantics** | `DeliverAt` is a visibility delay (`deliver_at > UtcNow`), not a cron scheduler (`ADR-025`); in-flight claims carry monotonic `FencingToken`, renewed via `RenewLeaseAsync`, and reclaimed after `ReclaimTimeout` (default `5m`). | `TryClaimAsync` issues a time-bounded lease (`leaseDuration`); stale `InProgress` claims past lease expiry can be safely reclaimed, while `InboxCleanupBackgroundService` purges expired `Completed` records after `RetentionPeriod`. |
+| **(e) Safety vs. Liveness** | **Safety**: `SKIP LOCKED` / `READPAST` + monotonic `FencingToken` prevent concurrent workers from double-confirming stale claims. **Liveness**: `AdaptivePoller` + `IPollerWakeup` + bounded `OutboxChannel` backpressure sustain burst throughput without DB/memory exhaustion. | **Safety**: Unique key + lease ownership prevent concurrent duplicate side effects. **Liveness**: Bounded lease TTLs + `ReleaseAsync` on failure prevent crashed consumers from permanently wedging message keys. |
 
 ### System Architecture & Data Flow
 
@@ -893,113 +961,120 @@ This library supports only .NET frameworks with **active official support from M
 flowchart TD
     subgraph ClientApp["Client Application Layer"]
         Service["Application Service / Command Handler"]
-        Domain["Domain Entities & Aggregates"]
+        Domain["Domain Entities and Aggregates"]
     end
 
-    subgraph CoreAbstractions["Core Abstractions & Domain Contracts"]
+    subgraph CoreAbstractions["Core Abstractions and Domain Contracts"]
         IOutbox["IOutbox / OutboxMessageBuilder"]
         IOutboxTx["IOutboxTransactionContext"]
         IOutboxSerializer["IOutboxSerializer"]
         Contracts["[OutboxMessage] / [InboxConsumer]"]
     end
 
-    subgraph PersistenceLayer["Persistence & Storage Layer"]
+    subgraph PersistenceLayer["Persistence and Storage Layer"]
         OutboxRepo["IOutboxRepository (SQL / NoSQL)"]
         DLQRepo["IDeadLetterRepository"]
-        InboxRepo["IIdempotencyRepository"]
-        DB[(Target Database - PostgreSQL / SQL Server / etc.)]
+        InboxStore["IInboxStore (Two-Phase Lease-Fenced)"]
+        DB[("Target Database (PostgreSQL / SQL Server / etc.)")]
     end
 
-    subgraph DispatcherLayer["Dispatcher & Processing Engine"]
+    subgraph DispatcherLayer["Dispatcher and Processing Engine"]
         Poller["AdaptivePoller / BackgroundService"]
-        Channel["Channel[OutboxMessage] (Backpressure)"]
+        Channel["Bounded Channel&lt;OutboxMessage&gt;"]
         Pipeline["OutboxPipeline (Middlewares)"]
-        RateLimiter["RateLimiter / LeakyBucket"]
     end
 
-    subgraph TransportLayer["Transport & Broker Layer"]
+    subgraph TransportLayer["Transport and Broker Layer"]
         BrokerPub["IBrokerPublisher"]
-        Retry["RetryPolicy / CircuitBreaker"]
-        Broker[(External Broker - RabbitMQ / Kafka / Azure SB)]
+        Retry["RetryPolicy / CircuitBreakerState"]
+        Broker[("External Broker (RabbitMQ / Kafka / Azure SB)")]
     end
 
-    subgraph ConsumerLayer["Consumer & Inbox Deduplication Layer"]
+    subgraph ConsumerLayer["Consumer and Inbox Deduplication Layer"]
         InboxFilter["IInboxConsumerFilter / IdempotentEndpointFilter"]
         ConsumerHandler["Consumer Message Handler"]
     end
 
-    Service -->|1. StoreAsync| IOutbox
-    Domain -.->|Events| Service
-    IOutbox -->|2. Serialize| IOutboxSerializer
-    IOutbox -->|3. Insert in TX| OutboxRepo
-    OutboxRepo -->|4. Atomic Write| DB
-    
-    Poller -->|5. FetchPendingAsync (SKIP LOCKED)| OutboxRepo
-    Poller -->|6. Write to Channel| Channel
-    Channel -->|7. Consume Parallel| Pipeline
-    Pipeline -->|8. Publish via BrokerPublisher| BrokerPub
-    BrokerPub -->|9. Physical Network Publish| Broker
-    BrokerPub -->|10. DispatchResult| Pipeline
-    Pipeline -->|11a. Success: MarkAsDispatched| OutboxRepo
-    Pipeline -->|11b. Fatal: MarkAsFailed / DLQ| DLQRepo
-    
-    Broker -->|12. Deliver Message| ConsumerHandler
-    ConsumerHandler -->|13. Intercept & Deduplicate| InboxFilter
-    InboxFilter -->|14. Check / Record Processed| InboxRepo
+    Service -->|"1. StoreAsync()"| IOutbox
+    Domain -.->|"Events"| Service
+    IOutbox -->|"2. Serialize"| IOutboxSerializer
+    IOutbox -->|"3. Insert in TX"| OutboxRepo
+    OutboxRepo -->|"4. Atomic Write"| DB
+
+    Poller -->|"5. FetchPendingAsync (SKIP LOCKED)"| OutboxRepo
+    Poller -->|"6. Write to Channel"| Channel
+    Channel -->|"7. Consume Parallel"| Pipeline
+    Pipeline -->|"8. Publish via IBrokerPublisher"| BrokerPub
+    BrokerPub -->|"9. Physical Network Publish"| Broker
+    BrokerPub -->|"10. DispatchResult"| Pipeline
+    Pipeline -->|"11a. Success: MarkAsDispatchedAsync"| OutboxRepo
+    Pipeline -->|"11b. Fatal: MarkAsFailedAsync / DLQ"| DLQRepo
+
+    Broker -->|"12. Deliver Message"| ConsumerHandler
+    ConsumerHandler -->|"13. ExecuteIdempotentlyAsync"| InboxFilter
+    InboxFilter -->|"14. TryClaimAsync / CompleteAsync"| InboxStore
 ```
 
 ### Message Lifecycle State Machine
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Pending: StoreAsync() in DB Transaction
-    Pending --> InFlight: AdaptivePoller FetchPendingAsync (SKIP LOCKED)
-    InFlight --> Dispatched: BrokerPublisher returns DispatchResult.Ok()
-    InFlight --> Pending: Transient failure and retryCount under MaxRetryCount (Exponential Backoff)
-    InFlight --> DeadLettered: Fatal failure or retryCount reached MaxRetryCount
-    InFlight --> Pending: Crash Recovery (ReclaimStaleMessagesAsync after ReclaimTimeout)
-    Dispatched --> [*]: Purged by OutboxCleanupService (or DeleteOnDispatch)
-    DeadLettered --> [*]: Manual inspection / Deleted via IDeadLetterRepository
+    [*] --> Pending : "StoreAsync() in DB Transaction"
+    Pending --> InFlight : "FetchPendingAsync (SKIP LOCKED)"
+    InFlight --> Dispatched : "BrokerPublisher returns DispatchResult.Ok()"
+    InFlight --> Failed : "Transient failure and retryCount under MaxRetryCount"
+    Failed --> InFlight : "Re-fetched when deliver_at <= UtcNow"
+    InFlight --> DeadLettered : "Fatal failure or retryCount reached MaxRetryCount"
+    InFlight --> Pending : "Crash Recovery (ReclaimStaleMessagesAsync)"
+    Dispatched --> [*] : "Purged by OutboxCleanupService (or DeleteOnDispatch)"
+    DeadLettered --> [*] : "Manual inspection / Deleted via IDeadLetterRepository"
 ```
+
+### Adaptive Poller & Bounded Channel Backpressure (`AdaptivePoller` & `OutboxChannel`)
+
+`OutboxDispatcherBackgroundService` decouples database harvesting from network broker publishing through an in-memory bounded channel (`OutboxChannel`) and `AdaptivePoller`:
+- **Zero-Idle-Latency Burst Draining**: When `FetchPendingAsync` returns a full batch (`Count == BatchSize`), `AdaptivePoller` immediately resets the polling delay to `0 ms` to drain backlogs at maximum throughput.
+- **Exponential Idle Backoff**: When the outbox table is empty, `AdaptivePoller` backs off exponentially up to `PollingInterval` (or wakes immediately when signalled via `IPollerWakeup`), minimizing idle database queries.
+- **Bounded Channel Backpressure**: `OutboxChannel` enforces a bounded capacity (`BoundedChannelFullMode.Wait`). If downstream broker publishing slows down, the channel applies natural backpressure to `AdaptivePoller`, preventing unbounded memory growth.
 
 ### Sequential Dispatch Pipeline
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant D as OutboxDispatcher
-    participant R as IOutboxRepository
-    participant P as OutboxPipeline
-    participant M as IOutboxMiddleware
-    participant B as IBrokerPublisher
-    participant K as Broker (RabbitMQ/Kafka)
-    participant DLQ as IDeadLetterRepository
+    participant D as "OutboxDispatcher"
+    participant R as "IOutboxRepository"
+    participant P as "OutboxPipeline"
+    participant M as "IOutboxMiddleware"
+    participant B as "IBrokerPublisher"
+    participant K as "Broker (RabbitMQ/Kafka)"
+    participant DLQ as "IDeadLetterRepository"
 
-    D->>R: FetchPendingAsync(batchSize) [SKIP LOCKED]
-    R-->>D: List[OutboxMessage]
+    D->>R: "FetchPendingAsync(batchSize) [SKIP LOCKED]"
+    R-->>D: "IReadOnlyList<OutboxMessage>"
     loop For each message in batch
-        D->>P: ExecuteAsync(message, context)
-        P->>M: InvokeAsync(context, next)
-        M->>B: PublishRawAsync(message, metadata)
-        B->>K: Send Physical Packet
+        D->>P: "ExecuteAsync(message, metadata, ct)"
+        P->>M: "InvokeAsync(message, metadata, next, ct)"
+        M->>B: "PublishRawAsync(message, metadata, context)"
+        B->>K: "Send Physical Packet"
         alt Physical Send Succeeded
-            K-->>B: ACK
-            B-->>M: DispatchResult.Ok()
-            M-->>P: DispatchResult.Ok()
-            P-->>D: Success
-            D->>R: MarkAsDispatchedAsync([message])
+            K-->>B: "ACK"
+            B-->>M: "DispatchResult.Ok()"
+            M-->>P: "DispatchResult.Ok()"
+            P-->>D: "Success"
+            D->>R: "MarkAsDispatchedAsync(messages)"
         else Transient Failure (Network/Timeout)
-            K-->>B: NACK / Timeout Exception
-            B-->>M: DispatchResult.FailAndRetry(ex)
-            M-->>P: DispatchResult.FailAndRetry(ex)
-            P-->>D: Retry
-            D->>R: MarkAsFailedAsync([message], ex.Message, isDeadLetter: false)
+            K-->>B: "NACK / Timeout Exception"
+            B-->>M: "DispatchResult.FailAndRetry(ex)"
+            M-->>P: "DispatchResult.FailAndRetry(ex)"
+            P-->>D: "Retry"
+            D->>R: "MarkAsFailedAsync(messages, error, isDeadLetter: false)"
         else Fatal Failure (Poison Message / Schema Invalid)
-            B-->>M: DispatchResult.FailFatal(ex)
-            M-->>P: DispatchResult.FailFatal(ex)
-            P-->>D: Fatal
-            D->>DLQ: InsertAsync(DeadLetterMessage)
-            D->>R: MarkAsFailedAsync([message], ex.Message, isDeadLetter: true)
+            B-->>M: "DispatchResult.FailFatal(ex)"
+            M-->>P: "DispatchResult.FailFatal(ex)"
+            P-->>D: "Fatal"
+            D->>DLQ: "InsertAsync(DeadLetterMessage)"
+            D->>R: "MarkAsFailedAsync(messages, error, isDeadLetter: true)"
         end
     end
 ```
@@ -1023,7 +1098,7 @@ sequenceDiagram
 | **Transaction Boundary** | Opening a second DB connection or calling `outbox.StoreAsync` after `tx.Commit()` | Passing `tx.ToOutboxContext()` to `StoreAsync` and committing atomically at the end |
 | **Serialization** | Relying on runtime reflection (`Newtonsoft.Json` or unconfigured `System.Text.Json`) | Using `NativeAotJsonSerializer` with compiled `JsonSerializerContext` |
 | **Dispatch Table Retention**| Keeping all dispatched messages in the primary outbox table indefinitely | Enabling `DeleteOnDispatch = true` or scheduling `OutboxCleanupService` |
-| **Consumer Idempotency** | Assuming message brokers will never deliver duplicate messages | Wrapping consumer handlers with `IInboxIdempotencyChecker` |
+| **Consumer Idempotency** | Assuming message brokers will never deliver duplicate messages | Wrapping consumer handlers with `IIdempotencyChecker` / `IInboxConsumerFilter` (`IInboxStore`) |
 | **High-Throughput Ingestion**| Calling `StoreAsync` in a tight loop with individual single-record inserts | Using `ReadOnlyMemory<TMessage>` batch inserts (`UNNEST` SQL batching) |
 | **Dispatcher Threading** | Running unbounded `Task.Run` loops that exhaust the .NET ThreadPool | Configuring `MaxDegreeOfParallelism` on backpressure-aware `Channels` |
 | **Poison Messages** | Retrying permanently invalid messages infinitely, blocking the queue | Letting fatal errors route to `IDeadLetterRepository` (DLQ) |
@@ -1033,7 +1108,7 @@ sequenceDiagram
 ## ⚠️ Troubleshooting & Common Pitfalls
 
 > [!CAUTION]
-> Always verify that your database transaction is active and uncommitted when invoking `IOutbox.StoreAsync`. Committing before calling `StoreAsync` violates ACID guarantees and will trigger analyzer rule `OUTBOX002`.
+> Always verify that your database transaction is active and uncommitted when invoking `IOutbox.StoreAsync`. Committing before calling `StoreAsync` violates ACID guarantees and passing a null transaction triggers analyzer rule `OUTBOX007`.
 
 ### 1. Messages Persisted in Database but Never Published
 
@@ -1045,7 +1120,7 @@ sequenceDiagram
 
 - **Symptom:** The consumer receives identical messages 5–10 times during traffic spikes.
 - **Root Cause:** Broker publish timeout is shorter than the actual acknowledgment round-trip. The dispatcher assumes timeout failure, marks for retry, and republishes.
-- **Remedy:** Increase broker socket timeout in publisher options and implement consumer-side deduplication via `EricksonLopez.Inbox` (`OUTBOX012`).
+- **Remedy:** Increase broker socket timeout in publisher options and implement consumer-side deduplication via `EricksonLopez.Inbox` (`OUTBOX003`).
 
 ### 3. Relation "outbox_messages" Does Not Exist (`42P01`)
 
@@ -1087,7 +1162,7 @@ We welcome community contributions, bug reports, and optimizations!
 ### Local Development Setup
 
 1. **Prerequisites:**
-   - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (or .NET 8 / 9)
+   - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
    - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (required for Testcontainers integration tests)
 
 2. **Build the Solution:**
@@ -1107,7 +1182,7 @@ We welcome community contributions, bug reports, and optimizations!
 
 5. **Run Stryker.NET Mutation Testing:**
    ```bash
-   dotnet stryker -c stryker-config-unit.json
+   dotnet stryker --config-file stryker-config.json
    ```
 
 Please review our [Contributing Guide](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/CONTRIBUTING.md), [Code of Conduct](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/CODE_OF_CONDUCT.md), and [Security Policy](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/SECURITY.md) before submitting pull requests.

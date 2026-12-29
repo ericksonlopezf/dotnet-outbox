@@ -435,28 +435,11 @@ public class OutboxOptionsAutoPropertiesTests
     }
 
     [Fact]
-    public void OutboxInboxOptions_Defaults_AreCorrect()
+    public void OutboxDispatcherOptions_LeaseRenewalDefaults_AreCorrect()
     {
-        var options = new OutboxInboxOptions();
-
-        options.RetentionPeriod.Should().Be(TimeSpan.FromDays(7));
-        options.DuplicateDetectionWindow.Should().Be(TimeSpan.FromHours(24));
-        options.CleanupInterval.Should().Be(TimeSpan.FromHours(1));
-    }
-
-    [Fact]
-    public void OutboxInboxOptions_Properties_Work()
-    {
-        var options = new OutboxInboxOptions
-        {
-            RetentionPeriod = TimeSpan.FromDays(30),
-            DuplicateDetectionWindow = TimeSpan.FromHours(12),
-            CleanupInterval = TimeSpan.FromHours(2)
-        };
-
-        options.RetentionPeriod.Should().Be(TimeSpan.FromDays(30));
-        options.DuplicateDetectionWindow.Should().Be(TimeSpan.FromHours(12));
-        options.CleanupInterval.Should().Be(TimeSpan.FromHours(2));
+        var options = new OutboxDispatcherOptions();
+        options.EnableAutoLeaseRenewal.Should().BeTrue();
+        options.LeaseRenewalInterval.Should().BeNull();
     }
 
     [Fact]

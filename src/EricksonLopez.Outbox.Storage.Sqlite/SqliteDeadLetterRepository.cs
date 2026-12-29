@@ -2,6 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.Outbox;
@@ -14,7 +17,7 @@ namespace EricksonLopez.Outbox.Storage.Sqlite;
 /// <summary>
 /// Provides an SQLite implementation of <see cref="IDeadLetterRepository"/>.
 /// </summary>
-public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
+public sealed partial class SqliteDeadLetterRepository : IDeadLetterRepository
 {
     private readonly Func<IDbConnection> _connectionFactory;
     private readonly string _insertSql;
@@ -30,15 +33,21 @@ public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
     /// </summary>
     /// <param name="connectionFactory">The factory that creates SQLite connections.</param>
     /// <param name="options">The outbox runtime options.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/></exception>
-
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The configured table name contains invalid characters.</exception>
     public SqliteDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         ArgumentNullException.ThrowIfNull(options);
 
-        // SQLite doesn't use schemas, so we just use the table name.
-        var fullTableName = $"\"{options.CurrentValue.TableName}_dead_letters\"";
+        var rawTable = options.CurrentValue.TableName;
+
+        if (string.IsNullOrEmpty(rawTable) || !SafeIdentifierRegex().IsMatch(rawTable))
+        {
+            throw new ArgumentException("Table name contains invalid characters.", nameof(options));
+        }
+
+        var fullTableName = $"\"{rawTable}_dead_letters\"";
 
         _insertSql = $@"
             INSERT OR IGNORE INTO {fullTableName} (id, original_message_id, type, payload, correlation_id, causation_id, headers_json, created_at, dead_lettered_at, retry_count, reason, last_error)
@@ -56,20 +65,21 @@ public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
     }
 
     /// <inheritdoc/>
-
     public async ValueTask InsertAsync(
         DeadLetterMessage message,
         IOutboxTransactionContext? transaction = default,
         CancellationToken cancellationToken = default)
     {
-        SqliteConnection? conn = null;
+        SqliteConnection? conn;
         SqliteTransaction? tx = null;
         bool disposeConn = false;
 
         if (transaction != null)
         {
-            conn = (transaction.Connection as SqliteConnection);
-            tx = (transaction.Transaction as SqliteTransaction);
+            conn = transaction.Connection as SqliteConnection
+                ?? throw new InvalidOperationException("Transaction connection must be a SqliteConnection.");
+            tx = transaction.Transaction as SqliteTransaction
+                ?? throw new InvalidOperationException("Active SqliteTransaction is required.");
         }
         else
         {
@@ -80,16 +90,16 @@ public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
 
         try
         {
-            using var cmd = new SqliteCommand(_insertSql, conn, tx);
+            await using var cmd = new SqliteCommand(_insertSql, conn, tx);
             cmd.Parameters.AddWithValue("@Id", message.Id.ToString());
             cmd.Parameters.AddWithValue("@OriginalMessageId", message.OriginalMessageId.ToString());
             cmd.Parameters.AddWithValue("@Type", message.MessageType);
-            cmd.Parameters.AddWithValue("@Payload", System.Text.Encoding.UTF8.GetString(message.Payload.Span));
+            cmd.Parameters.AddWithValue("@Payload", message.Payload.ToArray());
             cmd.Parameters.AddWithValue("@CorrelationId", (object?)message.CorrelationId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@CausationId", (object?)message.CausationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@HeadersJson", System.Text.Encoding.UTF8.GetString(message.Headers.Span));
-            cmd.Parameters.AddWithValue("@CreatedAt", message.CreatedAt.ToString("O"));
-            cmd.Parameters.AddWithValue("@DeadLetteredAt", message.DeadLetteredAt.ToString("O"));
+            cmd.Parameters.AddWithValue("@HeadersJson", message.Headers.ToArray());
+            cmd.Parameters.AddWithValue("@CreatedAt", FormatUtcTimestamp(message.CreatedAt));
+            cmd.Parameters.AddWithValue("@DeadLetteredAt", FormatUtcTimestamp(message.DeadLetteredAt));
             cmd.Parameters.AddWithValue("@RetryCount", message.RetryCount);
             cmd.Parameters.AddWithValue("@ErrorReason", message.Reason ?? "Unknown");
             cmd.Parameters.AddWithValue("@LastError", (object?)message.LastError ?? DBNull.Value);
@@ -111,30 +121,29 @@ public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
         DateTimeOffset? after = null,
         CancellationToken cancellationToken = default)
     {
-        using var conn = (SqliteConnection)_connectionFactory();
+        await using var conn = (SqliteConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new SqliteCommand(_getSql, conn);
+        await using var cmd = new SqliteCommand(_getSql, conn);
         cmd.Parameters.AddWithValue("@Limit", limit);
-        cmd.Parameters.AddWithValue("@After", (object?)after?.ToString("O") ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@After", after.HasValue ? FormatUtcTimestamp(after.Value) : (object)DBNull.Value);
 
         var results = new List<DeadLetterMessage>();
-        using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             results.Add(new DeadLetterMessage(
                 Guid.Parse(reader.GetString(0)),
                 Guid.Parse(reader.GetString(1)),
                 reader.GetString(2),
-                System.Text.Encoding.UTF8.GetBytes(reader.IsDBNull(3) ? "{}" : reader.GetString(3)),
+                ReadBlobOrText(reader, 3),
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5),
-                System.Text.Encoding.UTF8.GetBytes(reader.IsDBNull(6) ? "{}" : reader.GetString(6)),
-                DateTimeOffset.Parse(reader.GetString(7), System.Globalization.CultureInfo.InvariantCulture),
-                DateTimeOffset.Parse(reader.GetString(8), System.Globalization.CultureInfo.InvariantCulture),
+                ReadBlobOrText(reader, 6),
+                DateTimeOffset.Parse(reader.GetString(7), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal),
+                DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal),
                 reader.GetInt32(9),
                 reader.IsDBNull(10) ? "Unknown" : reader.GetString(10),
-                reader.IsDBNull(11) ? null : reader.GetString(11)
-            ));
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
 
         return results;
@@ -143,9 +152,9 @@ public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
     /// <inheritdoc/>
     public async ValueTask DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        using var conn = (SqliteConnection)_connectionFactory();
+        await using var conn = (SqliteConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new SqliteCommand(_deleteSql, conn);
+        await using var cmd = new SqliteCommand(_deleteSql, conn);
         cmd.Parameters.AddWithValue("@Id", id.ToString());
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -153,13 +162,27 @@ public sealed class SqliteDeadLetterRepository : IDeadLetterRepository
     /// <inheritdoc/>
     public async ValueTask PurgeAsync(DateTimeOffset olderThan, CancellationToken cancellationToken = default)
     {
-        using var conn = (SqliteConnection)_connectionFactory();
+        await using var conn = (SqliteConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new SqliteCommand(_purgeSql, conn);
-        cmd.Parameters.AddWithValue("@OlderThan", olderThan.ToString("O"));
+        await using var cmd = new SqliteCommand(_purgeSql, conn);
+        cmd.Parameters.AddWithValue("@OlderThan", FormatUtcTimestamp(olderThan));
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    private static string FormatUtcTimestamp(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+
+    private static byte[] ReadBlobOrText(SqliteDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal))
+        {
+            return "{}"u8.ToArray();
+        }
+
+        var raw = reader.GetValue(ordinal);
+        return raw is byte[] bytes ? bytes : Encoding.UTF8.GetBytes(raw.ToString() ?? "{}");
+    }
+
+    [GeneratedRegex("^[a-zA-Z0-9_]+$", RegexOptions.None, 1000)]
+    private static partial Regex SafeIdentifierRegex();
 }
-
-
-

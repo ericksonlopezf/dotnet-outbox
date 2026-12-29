@@ -100,6 +100,7 @@ public class MongoDbDeadLetterRepositoryTests
             null);
 
         var session = Substitute.For<IClientSessionHandle>();
+        session.IsInTransaction.Returns(true);
         var mongoTx = new MongoDbTransactionContext(session);
 
         await repo.InsertAsync(dlqMessage, mongoTx, CancellationToken.None);
@@ -109,9 +110,9 @@ public class MongoDbDeadLetterRepositoryTests
             Arg.Is<BsonDocument>(doc =>
                 doc["_id"].AsString == dlqMessage.Id.ToString() &&
                 doc["reason"].AsString == "Poison message" &&
-                doc["correlation_id"].AsString == BsonNull.Value.ToString() &&
-                doc["causation_id"].AsString == BsonNull.Value.ToString() &&
-                doc["last_error"].AsString == BsonNull.Value.ToString()),
+                doc["correlation_id"].IsBsonNull &&
+                doc["causation_id"].IsBsonNull &&
+                doc["last_error"].IsBsonNull),
             Arg.Any<InsertOneOptions>(),
             Arg.Any<CancellationToken>());
     }
@@ -236,5 +237,51 @@ public class MongoDbDeadLetterRepositoryTests
 
         var results = await repo.GetAsync(10, null, CancellationToken.None);
         results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetAsync_LimitNonPositive_BsonNullStrings_And_SortById_HandledCorrectly()
+    {
+        var repo = new MongoDbDeadLetterRepository(_database);
+
+        (await repo.GetAsync(limit: 0)).Should().BeEmpty();
+        (await repo.GetAsync(limit: -5)).Should().BeEmpty();
+        await _collection.DidNotReceive().FindAsync(
+            Arg.Any<FilterDefinition<BsonDocument>>(),
+            Arg.Any<FindOptions<BsonDocument, BsonDocument>>(),
+            Arg.Any<CancellationToken>());
+
+        var id = Guid.NewGuid();
+        var origId = Guid.NewGuid();
+        var docWithBsonNullStrings = new BsonDocument
+        {
+            ["_id"] = id.ToString(),
+            ["original_message_id"] = origId.ToString(),
+            ["message_type"] = "evt",
+            ["dead_lettered_at"] = DateTime.UtcNow,
+            ["correlation_id"] = "BsonNull",
+            ["causation_id"] = "BsonNull",
+            ["last_error"] = "BsonNull"
+        };
+
+        var mockCursor = Substitute.For<IAsyncCursor<BsonDocument>>();
+        mockCursor.MoveNextAsync(Arg.Any<CancellationToken>()).Returns(true, false);
+        mockCursor.Current.Returns(new[] { docWithBsonNullStrings });
+
+        _collection.FindAsync(
+            Arg.Any<FilterDefinition<BsonDocument>>(),
+            Arg.Is<FindOptions<BsonDocument, BsonDocument>>(opts =>
+                opts.Sort != null &&
+                opts.Sort.Render()["dead_lettered_at"].AsInt32 == 1 &&
+                opts.Sort.Render()["_id"].AsInt32 == 1 &&
+                opts.Limit == 5),
+            Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(mockCursor));
+
+        var list = await repo.GetAsync(limit: 5);
+        list.Should().ContainSingle();
+        list[0].CorrelationId.Should().BeNull();
+        list[0].CausationId.Should().BeNull();
+        list[0].LastError.Should().BeNull();
     }
 }

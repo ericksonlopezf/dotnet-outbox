@@ -1,0 +1,28 @@
+<!-- Copyright © Erickson Lopez. MIT License. -->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EricksonLopez.Inbox.EntityFrameworkCore</AssemblyName>
+    <RootNamespace>EricksonLopez.Inbox.EntityFrameworkCore</RootNamespace>
+    <PackageId>EricksonLopez.Inbox.EntityFrameworkCore</PackageId>
+    <Description>Entity Framework Core two-phase lease-fenced consumer Inbox store for EricksonLopez.Inbox supporting shared DbContext and relational transactions.</Description>
+    <PackageTags>$(CommonPackageTags);inbox;idempotency;deduplication;efcore;orm</PackageTags>
+    <IsPackable>true</IsPackable>
+    <!-- EX-AOT-PARTIAL: Entity Framework Core relies on runtime expression compilation and reflection-based model building; AOT is not supported -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EricksonLopez.Inbox.Abstractions\EricksonLopez.Inbox.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

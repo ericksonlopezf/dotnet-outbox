@@ -18,22 +18,14 @@ namespace EricksonLopez.Outbox.Dispatcher;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Architecture:</b><br/>
-///   1. A single <see cref="AdaptivePoller"/> feeds messages into the <see cref="OutboxChannel"/>.<br/>
-///   2. N consumer tasks (N = <see cref="OutboxDispatcherOptions.MaxDegreeOfParallelism"/>)
-///      drain the channel concurrently.
+/// Architecture:
+/// 1. A single <see cref="AdaptivePoller"/> feeds messages into the <see cref="OutboxChannel"/>.
+/// 2. <c>N</c> consumer tasks (<c>N =</c> <see cref="OutboxDispatcherOptions.MaxDegreeOfParallelism"/>)
+/// drain the channel concurrently.
 /// </para>
 /// <para>
-/// <b>The channel's BoundedCapacity provides natural backpressure:</b><br/>
-///   - If consumers are slower than the poller, the channel fills up.<br/>
-///   - The poller blocks on WriteAsync until a slot is available.<br/>
-///   - This prevents memory runaway without dropping messages.
-/// </para>
-/// <para>
-/// <b>Single poller + multiple consumers is the optimal pattern for PostgreSQL SKIP LOCKED:</b><br/>
-///   - One process claims a batch from the database.<br/>
-///   - Multiple parallel tasks publish to the broker concurrently.<br/>
-///   - Broker throughput (not database throughput) is the bottleneck in practice.
+/// Backpressure: if consumers are slower than the poller, the bounded channel fills up and
+/// the poller pauses on <c>WriteAsync</c> until a slot becomes available, preventing unbounded memory growth.
 /// </para>
 /// </remarks>
 internal sealed class OutboxDispatcherBackgroundService : BackgroundService
@@ -58,10 +50,10 @@ internal sealed class OutboxDispatcherBackgroundService : BackgroundService
         _timeProvider = timeProvider;
     }
 
-    // Volatile int: 0 = stopped, 1 = running. 
+    // Volatile int: 0 = stopped, 1 = running.
     // Using int instead of bool for consistent NativeAOT behavior on ARM.
     private volatile int _isRunning;
-    private readonly TaskCompletionSource<bool> _startedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource<bool> _startedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// Gets a value indicating whether the dispatcher's execute loop is currently active.
@@ -76,23 +68,36 @@ internal sealed class OutboxDispatcherBackgroundService : BackgroundService
     /// </summary>
     internal async ValueTask<bool> WaitForRunningAsync(CancellationToken cancellationToken = default)
     {
-        if (IsRunning) return true;
-        return await _startedTcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (IsRunning)
+        {
+            return true;
+        }
+
+        var tcs = Volatile.Read(ref _startedTcs);
+        return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var currentTcs = Volatile.Read(ref _startedTcs);
+        if (currentTcs.Task.IsCompleted)
+        {
+            currentTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _startedTcs, currentTcs);
+        }
+
         Interlocked.Exchange(ref _isRunning, 1);
-        _startedTcs.TrySetResult(true);
+        currentTcs.TrySetResult(true);
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var executionToken = linkedCts.Token;
+
         try
         {
-            // Stryker disable all 
             _logger.DispatcherStarting(
                 _options.MaxDegreeOfParallelism,
                 _options.BatchSize,
                 _options.UseAdaptivePolling);
-            // Stryker restore all
-
 
             // Spawn N consumer tasks (parallel publish workers)
             int consumerCount = Math.Max(1, _options.MaxDegreeOfParallelism);
@@ -105,37 +110,53 @@ internal sealed class OutboxDispatcherBackgroundService : BackgroundService
                 {
                     _logger.DispatcherConsumerStarted(consumerId);
                     // Stryker disable all : Loop termination check per ADR-013
-                    while (!stoppingToken.IsCancellationRequested)
+                    while (!executionToken.IsCancellationRequested)
                     // Stryker restore all
                     {
                         try
                         {
-                            await _channel.ProcessMessagesAsync(stoppingToken).ConfigureAwait(false);
+                            await _channel.ProcessMessagesAsync(executionToken).ConfigureAwait(false);
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             _logger.DispatcherConsumerCrashed(ex, consumerId);
                             // Stryker disable all : Dispatcher crash backoff delay per ADR-013
-                            await Task.Delay(TimeSpan.FromMilliseconds(5000), _timeProvider, stoppingToken).ConfigureAwait(false);
+                            await Task.Delay(TimeSpan.FromMilliseconds(5000), _timeProvider, executionToken).ConfigureAwait(false);
                             // Stryker restore all
                         }
                     }
+
                     _logger.DispatcherConsumerStopped(consumerId);
                 }, CancellationToken.None));
             }
 
             // Single poller task (feeds the shared channel)
-            var pollTask = Task.Run(async () => await _poller.StartPollingAsync(stoppingToken), CancellationToken.None);
+            var pollTask = Task.Run(async () =>
+            {
+                try
+                {
+                    await _poller.StartPollingAsync(executionToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (!executionToken.IsCancellationRequested)
+                    {
+                        linkedCts.Cancel();
+                    }
+                }
+            }, CancellationToken.None);
 
-            // Wait for all tasks to complete (they stop when stoppingToken is cancelled)
-            await Task.WhenAll([pollTask, .. consumerTasks]);
+            // Wait for all tasks to complete (they stop when executionToken is cancelled)
+            await Task.WhenAll([pollTask, .. consumerTasks]).ConfigureAwait(false);
 
-            // Stryker disable once all 
             _logger.DispatcherStopped();
         }
         finally
         {
             Interlocked.Exchange(ref _isRunning, 0);
+            Volatile.Write(
+                ref _startedTcs,
+                new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
         }
     }
 }

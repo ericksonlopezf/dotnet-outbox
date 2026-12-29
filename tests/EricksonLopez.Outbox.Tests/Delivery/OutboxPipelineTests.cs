@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using AwesomeAssertions;
 using EricksonLopez.Outbox;
 using EricksonLopez.Outbox.Pipeline;
-using EricksonLopez.Result;
 using NSubstitute;
 using Xunit;
 

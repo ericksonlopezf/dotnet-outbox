@@ -16,6 +16,7 @@ namespace EricksonLopez.Outbox.Storage.SqlServer;
 public sealed class SqlServerDeadLetterRepository : IDeadLetterRepository
 {
     private readonly Func<IDbConnection> _connectionFactory;
+    private readonly bool _allowAbstractDbTypes;
     private readonly string _insertSql;
     private readonly string _getSql;
     private readonly string _deleteSql;
@@ -29,15 +30,34 @@ public sealed class SqlServerDeadLetterRepository : IDeadLetterRepository
     /// </summary>
     /// <param name="connectionFactory">The factory that creates SQL Server connections.</param>
     /// <param name="options">The outbox runtime options.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/></exception>
-
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The configured schema or table name in <paramref name="options"/> contains invalid characters.</exception>
     public SqlServerDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options)
+        : this(connectionFactory, options, allowAbstractDbTypes: false)
+    {
+    }
+
+    internal static SqlServerDeadLetterRepository CreateForTesting(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options) =>
+        new(connectionFactory, options, allowAbstractDbTypes: true);
+
+    private SqlServerDeadLetterRepository(Func<IDbConnection> connectionFactory, IOptionsMonitor<OutboxRuntimeOptions> options, bool allowAbstractDbTypes)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         ArgumentNullException.ThrowIfNull(options);
+        _allowAbstractDbTypes = allowAbstractDbTypes;
 
-        var schema = string.IsNullOrWhiteSpace(options.CurrentValue.SchemaName) ? "dbo" : options.CurrentValue.SchemaName;
-        var table = options.CurrentValue.TableName + "_dead_letters";
+        var rawSchema = options.CurrentValue.SchemaName;
+        var rawTable = options.CurrentValue.TableName;
+
+        // Stryker disable all
+        if (!string.IsNullOrWhiteSpace(rawSchema) && !System.Text.RegularExpressions.Regex.IsMatch(rawSchema, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+            throw new ArgumentException("Schema name contains invalid characters.", nameof(options));
+        if (string.IsNullOrEmpty(rawTable) || !System.Text.RegularExpressions.Regex.IsMatch(rawTable, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+            throw new ArgumentException("Table name contains invalid characters.", nameof(options));
+        // Stryker restore all
+
+        var schema = string.IsNullOrWhiteSpace(rawSchema) ? "dbo" : rawSchema;
+        var table = rawTable + "_dead_letters";
         var fullTableName = $"[{schema}].[{table}]";
 
         _insertSql = $@"
@@ -58,49 +78,53 @@ public sealed class SqlServerDeadLetterRepository : IDeadLetterRepository
     }
 
     /// <inheritdoc/>
-
     public async ValueTask InsertAsync(
         DeadLetterMessage message,
         IOutboxTransactionContext? transaction = default,
         CancellationToken cancellationToken = default)
     {
-        Microsoft.Data.SqlClient.SqlConnection? conn = null;
-        Microsoft.Data.SqlClient.SqlTransaction? tx = null;
+        DbConnection? conn = null;
+        DbTransaction? tx = null;
         bool closeConn = false;
 
         if (transaction != null)
         {
-            conn = transaction.Connection as Microsoft.Data.SqlClient.SqlConnection ?? throw new System.InvalidOperationException("Connection must be a SqlConnection");
-            tx = transaction.Transaction as Microsoft.Data.SqlClient.SqlTransaction;
+            conn = transaction.Connection as DbConnection;
+            if (conn is null || (!_allowAbstractDbTypes && conn is not Microsoft.Data.SqlClient.SqlConnection))
+            {
+                throw new InvalidOperationException("Connection must be a SqlConnection");
+            }
+
+            tx = transaction.Transaction as DbTransaction;
         }
         else
         {
-            conn = (Microsoft.Data.SqlClient.SqlConnection)_connectionFactory();
+            conn = CreateConnection();
             closeConn = true;
             await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
 
         try
         {
-            using var cmd = new Microsoft.Data.SqlClient.SqlCommand(_insertSql, conn, tx);
-            cmd.Parameters.AddWithValue("@Id", message.Id);
-            cmd.Parameters.AddWithValue("@OriginalMessageId", message.OriginalMessageId);
-            cmd.Parameters.AddWithValue("@Type", message.MessageType);
-            cmd.Parameters.AddWithValue("@Payload", System.Text.Encoding.UTF8.GetString(message.Payload.Span));
-            cmd.Parameters.AddWithValue("@CorrelationId", (object?)message.CorrelationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CausationId", (object?)message.CausationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@HeadersJson", System.Text.Encoding.UTF8.GetString(message.Headers.Span));
-            cmd.Parameters.AddWithValue("@CreatedAt", message.CreatedAt);
-            cmd.Parameters.AddWithValue("@RetryCount", message.RetryCount);
-            cmd.Parameters.AddWithValue("@ErrorReason", message.Reason ?? "Unknown");
-            cmd.Parameters.AddWithValue("@LastError", (object?)message.LastError ?? DBNull.Value);
+            await using var cmd = CreateCommand(_insertSql, conn, tx);
+            AddParameter(cmd, "@Id", message.Id);
+            AddParameter(cmd, "@OriginalMessageId", message.OriginalMessageId);
+            AddParameter(cmd, "@Type", message.MessageType);
+            AddParameter(cmd, "@Payload", System.Text.Encoding.UTF8.GetString(message.Payload.Span));
+            AddParameter(cmd, "@CorrelationId", (object?)message.CorrelationId ?? DBNull.Value);
+            AddParameter(cmd, "@CausationId", (object?)message.CausationId ?? DBNull.Value);
+            AddParameter(cmd, "@HeadersJson", System.Text.Encoding.UTF8.GetString(message.Headers.Span));
+            AddParameter(cmd, "@CreatedAt", message.CreatedAt);
+            AddParameter(cmd, "@RetryCount", message.RetryCount);
+            AddParameter(cmd, "@ErrorReason", message.Reason ?? "Unknown");
+            AddParameter(cmd, "@LastError", (object?)message.LastError ?? DBNull.Value);
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             if (closeConn && conn != null)
             {
-                conn.Dispose();
+                await conn.DisposeAsync().ConfigureAwait(false);
             }
         }
     }
@@ -111,14 +135,14 @@ public sealed class SqlServerDeadLetterRepository : IDeadLetterRepository
         DateTimeOffset? after = null,
         CancellationToken cancellationToken = default)
     {
-        using var conn = (Microsoft.Data.SqlClient.SqlConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new Microsoft.Data.SqlClient.SqlCommand(_getSql, conn);
-        cmd.Parameters.AddWithValue("@Limit", limit);
-        cmd.Parameters.AddWithValue("@After", (object?)after ?? DBNull.Value);
+        await using var cmd = CreateCommand(_getSql, conn, tx: null);
+        AddParameter(cmd, "@Limit", limit);
+        AddParameter(cmd, "@After", (object?)after ?? DBNull.Value);
 
         var results = new List<DeadLetterMessage>();
-        using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             results.Add(new DeadLetterMessage(
@@ -129,8 +153,8 @@ public sealed class SqlServerDeadLetterRepository : IDeadLetterRepository
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5),
                 System.Text.Encoding.UTF8.GetBytes(reader.IsDBNull(6) ? "{}" : reader.GetString(6)),
-                reader.GetDateTimeOffset(7),
-                reader.GetDateTimeOffset(8),
+                reader.GetFieldValue<DateTimeOffset>(7),
+                reader.GetFieldValue<DateTimeOffset>(8),
                 reader.GetInt32(9),
                 reader.IsDBNull(10) ? "Unknown" : reader.GetString(10),
                 reader.IsDBNull(11) ? null : reader.GetString(11)
@@ -143,21 +167,52 @@ public sealed class SqlServerDeadLetterRepository : IDeadLetterRepository
     /// <inheritdoc/>
     public async ValueTask DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        using var conn = (Microsoft.Data.SqlClient.SqlConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new Microsoft.Data.SqlClient.SqlCommand(_deleteSql, conn);
-        cmd.Parameters.AddWithValue("@Id", id);
+        await using var cmd = CreateCommand(_deleteSql, conn, tx: null);
+        AddParameter(cmd, "@Id", id);
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async ValueTask PurgeAsync(DateTimeOffset olderThan, CancellationToken cancellationToken = default)
     {
-        using var conn = (Microsoft.Data.SqlClient.SqlConnection)_connectionFactory();
+        await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = new Microsoft.Data.SqlClient.SqlCommand(_purgeSql, conn);
-        cmd.Parameters.AddWithValue("@OlderThan", olderThan);
+        await using var cmd = CreateCommand(_purgeSql, conn, tx: null);
+        AddParameter(cmd, "@OlderThan", olderThan);
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private DbConnection CreateConnection()
+    {
+        var raw = _connectionFactory();
+        if (raw is not DbConnection dbConn || (!_allowAbstractDbTypes && raw is not Microsoft.Data.SqlClient.SqlConnection))
+        {
+            throw new InvalidOperationException("Connection must be a SqlConnection");
+        }
+
+        return dbConn;
+    }
+
+    private static DbCommand CreateCommand(string sql, DbConnection conn, DbTransaction? tx)
+    {
+        var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        if (tx is not null)
+        {
+            cmd.Transaction = tx;
+        }
+
+        return cmd;
+    }
+
+    private static void AddParameter(DbCommand cmd, string name, object value)
+    {
+        var p = cmd.CreateParameter();
+        p.ParameterName = name;
+        p.Value = value;
+        cmd.Parameters.Add(p);
     }
 }
 

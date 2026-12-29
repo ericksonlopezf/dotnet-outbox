@@ -87,7 +87,6 @@ public class PostgresNotificationListenerTests
         // Assert poller was woken and event fired
         Assert.True(eventFiredTcs.Task.IsCompletedSuccessfully);
 
-        // Cleanup
         cts.Cancel();
         try
         {

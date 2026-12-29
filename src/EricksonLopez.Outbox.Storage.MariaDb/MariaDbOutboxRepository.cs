@@ -2,9 +2,10 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
-using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.Outbox;
@@ -19,17 +20,22 @@ namespace EricksonLopez.Outbox.Storage.MariaDb;
 /// </summary>
 /// <remarks>
 /// Although MariaDB shares the <c>MySqlConnector</c> driver with MySQL, this implementation
-/// uses a plain multi-row <c>INSERT IGNORE</c> for batch inserts instead of
+/// uses chunked multi-row <c>INSERT IGNORE</c> statements for batch inserts instead of
 /// <c>MySqlBulkCopy</c>, which is not supported by MariaDB.
 /// </remarks>
-public sealed class MariaDbOutboxRepository : IOutboxRepository
+public sealed partial class MariaDbOutboxRepository : IOutboxRepository
 {
+    private const int MaxBatchChunkSize = 400;
+
     private readonly Func<IDbConnection> _connectionFactory;
     private readonly OutboxRuntimeOptions _options;
 
     private readonly string _insertSql;
+    private readonly string _getMessageSql;
     private readonly string _markDispatchedSql;
     private readonly string _markFailedSql;
+    private readonly string _renewLeaseSql;
+    private readonly string _releaseInFlightSql;
     private readonly string _claimIdsSql;
     private readonly string _updateClaimedSql;
     private readonly string _hydrateSql;
@@ -37,14 +43,15 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
     private readonly string _countSql;
     private readonly string _purgeDispatchedSql;
     private readonly string _fullTableName;
+    private readonly string _instanceId;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MariaDbOutboxRepository"/> class.
     /// </summary>
     /// <param name="connectionFactory">The factory that creates MariaDB connections.</param>
     /// <param name="options">The runtime options containing thresholds and configurations.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> is <see langword="null"/></exception>
-
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The configured schema or table name contains invalid characters.</exception>
     public MariaDbOutboxRepository(Func<IDbConnection> connectionFactory, IOptions<OutboxRuntimeOptions>? options = null)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
@@ -53,12 +60,15 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
         var schema = _options.SchemaName;
         var table = _options.TableName;
 
-        // Stryker disable all 
-        if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+        if (string.IsNullOrEmpty(schema) || !SafeIdentifierRegex().IsMatch(schema))
+        {
             throw new ArgumentException("Schema name contains invalid characters.", nameof(options));
-        if (!System.Text.RegularExpressions.Regex.IsMatch(table, "^[a-zA-Z0-9_]+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
+        }
+
+        if (string.IsNullOrEmpty(table) || !SafeIdentifierRegex().IsMatch(table))
+        {
             throw new ArgumentException("Table name contains invalid characters.", nameof(options));
-        // Stryker restore all
+        }
 
         _fullTableName = $"`{schema}`.`{table}`";
         if (schema == "public" && table == "outbox_messages")
@@ -66,54 +76,107 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
             _fullTableName = $"`{table}`";
         }
 
-        _insertSql = $@"
-        INSERT IGNORE INTO {_fullTableName} 
-            (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count)
-        VALUES 
-            (@Id, @MessageType, @Payload, @CorrelationId, @CausationId, @HeadersJson, 0, @CreatedAt, @CreatedAt, @DeliverAt, 0);";
+        _instanceId = _options.InstanceId ?? string.Empty;
 
-        _markDispatchedSql = $@"
+        _insertSql = $@"
+        INSERT IGNORE INTO {_fullTableName}
+            (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count, fencing_token)
+        VALUES
+            (@Id, @MessageType, @Payload, @CorrelationId, @CausationId, @HeadersJson, 0, @CreatedAt, @CreatedAt, @DeliverAt, 0, 0);";
+
+        _getMessageSql = $@"
+        SELECT id, type, payload, correlation_id, causation_id, headers_json, created_at,
+               processed_at, deliver_at, state, error, retry_count, fencing_token
+        FROM {_fullTableName}
+        WHERE id = @Id
+        LIMIT 1;";
+
+        _markDispatchedSql = _options.DeleteOnDispatch
+            ? $@"
         DELETE FROM {_fullTableName}
-        WHERE id IN @Ids;";
+        WHERE id IN @Ids
+          AND state = 1
+          AND (owner_id = @OwnerId OR owner_id IS NULL)
+          AND @FencePredicate;"
+            : $@"
+        UPDATE {_fullTableName}
+        SET state = 2,
+            processed_at = UTC_TIMESTAMP(6),
+            updated_at = UTC_TIMESTAMP(6),
+            owner_id = NULL
+        WHERE id IN @Ids
+          AND state = 1
+          AND (owner_id = @OwnerId OR owner_id IS NULL)
+          AND @FencePredicate;";
 
         _markFailedSql = $@"
         UPDATE {_fullTableName}
-        SET state = @State, 
-            error = @Error, 
-            updated_at = UTC_TIMESTAMP(), 
+        SET state = @State,
+            error = @Error,
+            updated_at = UTC_TIMESTAMP(6),
+            owner_id = NULL,
             retry_count = retry_count + 1,
-            deliver_at = CASE 
-                WHEN @State = 3 THEN DATE_ADD(UTC_TIMESTAMP(), INTERVAL (POWER(2, LEAST(retry_count, 11)) * 10) SECOND)
-                ELSE deliver_at 
+            deliver_at = CASE
+                WHEN @State = 3 THEN DATE_ADD(UTC_TIMESTAMP(6), INTERVAL LEAST(CAST(POWER(2, LEAST(retry_count, 11)) * 10 AS SIGNED), @MaxBackoffSeconds) SECOND)
+                ELSE deliver_at
             END
-        WHERE id IN @Ids;";
+        WHERE id IN @Ids
+          AND state = 1
+          AND (owner_id = @OwnerId OR owner_id IS NULL)
+          AND @FencePredicate;";
+
+        _renewLeaseSql = $@"
+        UPDATE {_fullTableName}
+        SET updated_at = UTC_TIMESTAMP(6)
+        WHERE id IN @Ids
+          AND state = 1
+          AND (owner_id = @OwnerId OR owner_id IS NULL)
+          AND @FencePredicate;";
+
+        _releaseInFlightSql = $@"
+        UPDATE {_fullTableName}
+        SET state = 0,
+            updated_at = UTC_TIMESTAMP(6),
+            owner_id = NULL,
+            deliver_at = COALESCE(@DeliverAt, deliver_at)
+        WHERE id IN @Ids
+          AND state = 1
+          AND (owner_id = @OwnerId OR owner_id IS NULL)
+          AND @FencePredicate;";
 
         _claimIdsSql = $@"
             SELECT id
             FROM {_fullTableName}
             WHERE state IN (0, 3)
-              AND (deliver_at IS NULL OR deliver_at <= UTC_TIMESTAMP())
+              AND (deliver_at IS NULL OR deliver_at <= UTC_TIMESTAMP(6))
+              AND created_at >= DATE_SUB(UTC_TIMESTAMP(6), INTERVAL @MaxAgeSeconds SECOND)
             ORDER BY created_at ASC, id ASC
             LIMIT @BatchSize
             FOR UPDATE SKIP LOCKED;";
 
         _updateClaimedSql = $@"
-            UPDATE {_fullTableName} 
-            SET state = 1, updated_at = UTC_TIMESTAMP(), owner_id = @OwnerId 
+            UPDATE {_fullTableName}
+            SET state = 1, updated_at = UTC_TIMESTAMP(6), owner_id = @OwnerId, fencing_token = fencing_token + 1
             WHERE id IN ({{0}});";
 
         _hydrateSql = $@"
-            SELECT id, type, payload, correlation_id, causation_id, headers_json, created_at, 
-                   processed_at, deliver_at, state, error, retry_count
+            SELECT id, type, payload, correlation_id, causation_id, headers_json, created_at,
+                   processed_at, deliver_at, state, error, retry_count, fencing_token
             FROM {_fullTableName}
-            WHERE id IN ({{0}});";
+            WHERE id IN ({{0}})
+            ORDER BY created_at ASC, id ASC;";
 
         _reclaimSql = $@"
             UPDATE {_fullTableName}
-            SET state = 0, updated_at = UTC_TIMESTAMP(), owner_id = NULL 
-                WHERE state = 1
-              AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL @StaleSeconds SECOND)
-              AND created_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL @MaxAgeDays DAY);";
+            SET state = CASE WHEN retry_count + 1 >= @MaxRetryCount THEN 4 ELSE 0 END,
+                updated_at = UTC_TIMESTAMP(6),
+                owner_id = NULL,
+                retry_count = retry_count + 1,
+                error = CASE WHEN retry_count + 1 >= @MaxRetryCount THEN 'Dead-lettered: Maximum retry limit exceeded during lease reclamation (poison message).' ELSE error END
+            WHERE state = 1
+              AND updated_at < DATE_SUB(UTC_TIMESTAMP(6), INTERVAL @StaleSeconds SECOND)
+            ORDER BY updated_at ASC
+            LIMIT @ReclaimLimit;";
 
         _countSql = $"SELECT COUNT(*) FROM {_fullTableName} WHERE state IN (0, 3);";
 
@@ -126,12 +189,13 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
     }
 
     /// <inheritdoc/>
-
     public async ValueTask InsertAsync(OutboxMessage record, IOutboxTransactionContext transaction, CancellationToken cancellationToken = default)
     {
-        var conn = (transaction.Connection as System.Data.Common.DbConnection) ?? throw new InvalidOperationException("Transaction connection is null.");
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = (transaction.Transaction as System.Data.Common.DbTransaction);
+        ArgumentNullException.ThrowIfNull(record);
+        var (conn, dbTx) = ValidateTransaction(transaction);
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = dbTx;
         cmd.CommandText = _insertSql;
 
         cmd.Parameters.Add(new MySqlParameter("@Id", record.Id));
@@ -147,67 +211,76 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// MariaDB does not support <c>MySqlBulkCopy</c> (which relies on the MySQL-specific
-    /// <c>LOCAL INFILE</c> protocol). This implementation uses a standard multi-row
-    /// <c>INSERT IGNORE INTO … VALUES (…),(…)</c> statement instead.
-    /// </remarks>
     public async ValueTask InsertBatchAsync(ReadOnlyMemory<OutboxMessage> records, IOutboxTransactionContext transaction, CancellationToken cancellationToken = default)
     {
-        if (records.IsEmpty) return;
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var conn = (transaction.Connection as System.Data.Common.DbConnection) ?? throw new InvalidOperationException("Transaction connection is null.");
-
-        // Build a parameterized multi-row INSERT IGNORE
-        var sb = new StringBuilder();
-        sb.Append("INSERT IGNORE INTO ").Append(_fullTableName)
-          .Append(" (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count) VALUES ");
-
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = transaction.Transaction as System.Data.Common.DbTransaction;
-
-        for (int i = 0; i < records.Length; i++)
+        if (records.IsEmpty)
         {
-            if (i > 0) sb.Append(',');
-            sb.Append(CultureInfo.InvariantCulture, $"(@Id{i},@Type{i},@Payload{i},@CorrId{i},@CausId{i},@Headers{i},0,@CreatedAt{i},@CreatedAt{i},@DeliverAt{i},0)");
-
-            var r = records.Span[i];
-            cmd.Parameters.Add(new MySqlParameter($"@Id{i}", r.Id));
-            cmd.Parameters.Add(new MySqlParameter($"@Type{i}", r.MessageType));
-            cmd.Parameters.Add(new MySqlParameter($"@Payload{i}", r.Payload.ToArray()));
-            cmd.Parameters.Add(new MySqlParameter($"@CorrId{i}", r.CorrelationId ?? (object)DBNull.Value));
-            cmd.Parameters.Add(new MySqlParameter($"@CausId{i}", r.CausationId ?? (object)DBNull.Value));
-            cmd.Parameters.Add(new MySqlParameter($"@Headers{i}", r.Headers.ToArray()));
-            cmd.Parameters.Add(new MySqlParameter($"@CreatedAt{i}", r.CreatedAt.UtcDateTime));
-            cmd.Parameters.Add(new MySqlParameter($"@DeliverAt{i}", r.DeliverAt.HasValue ? r.DeliverAt.Value.UtcDateTime : (object)DBNull.Value));
+            return;
         }
 
-        // Stryker disable once all 
-        sb.Append(';');
-        cmd.CommandText = sb.ToString();
+        cancellationToken.ThrowIfCancellationRequested();
+        var (conn, dbTx) = ValidateTransaction(transaction);
 
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        for (int offset = 0; offset < records.Length; offset += MaxBatchChunkSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int chunkLength = Math.Min(MaxBatchChunkSize, records.Length - offset);
+            var chunk = records.Slice(offset, chunkLength);
+
+            var sb = new StringBuilder();
+            sb.Append("INSERT IGNORE INTO ")
+              .Append(_fullTableName)
+              .Append(" (id, type, payload, correlation_id, causation_id, headers_json, state, created_at, updated_at, deliver_at, retry_count, fencing_token) VALUES ");
+
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = dbTx;
+
+            var span = chunk.Span;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append(',');
+                }
+
+                sb.Append(CultureInfo.InvariantCulture, $"(@Id{i},@Type{i},@Payload{i},@CorrId{i},@CausId{i},@Headers{i},0,@CreatedAt{i},@CreatedAt{i},@DeliverAt{i},0,0)");
+
+                var r = span[i];
+                cmd.Parameters.Add(new MySqlParameter($"@Id{i}", r.Id));
+                cmd.Parameters.Add(new MySqlParameter($"@Type{i}", r.MessageType));
+                cmd.Parameters.Add(new MySqlParameter($"@Payload{i}", r.Payload.ToArray()));
+                cmd.Parameters.Add(new MySqlParameter($"@CorrId{i}", r.CorrelationId ?? (object)DBNull.Value));
+                cmd.Parameters.Add(new MySqlParameter($"@CausId{i}", r.CausationId ?? (object)DBNull.Value));
+                cmd.Parameters.Add(new MySqlParameter($"@Headers{i}", r.Headers.ToArray()));
+                cmd.Parameters.Add(new MySqlParameter($"@CreatedAt{i}", r.CreatedAt.UtcDateTime));
+                cmd.Parameters.Add(new MySqlParameter($"@DeliverAt{i}", r.DeliverAt.HasValue ? r.DeliverAt.Value.UtcDateTime : (object)DBNull.Value));
+            }
+
+            sb.Append(';');
+            cmd.CommandText = sb.ToString();
+
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc/>
     public async ValueTask<IReadOnlyList<OutboxMessage>> FetchPendingAsync(int batchSize, CancellationToken cancellationToken = default)
     {
-        using var conn = _connectionFactory();
-        var dbConn = (System.Data.Common.DbConnection)conn;
+        await using var dbConn = (DbConnection)_connectionFactory();
         await dbConn.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         await using var tx = await dbConn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        long maxAgeSeconds = Math.Clamp((long)_options.MaxMessageAge.TotalSeconds, 1L, 1_000_000_000L);
 
         var claimedIds = new List<string>();
-        using (var cmd = dbConn.CreateCommand())
+        await using (var cmd = dbConn.CreateCommand())
         {
             cmd.Transaction = tx;
             cmd.CommandText = _claimIdsSql;
             cmd.Parameters.Add(new MySqlParameter("@BatchSize", batchSize));
+            cmd.Parameters.Add(new MySqlParameter("@MaxAgeSeconds", maxAgeSeconds));
 
-            using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 claimedIds.Add(reader.GetGuid(0).ToString());
@@ -220,7 +293,7 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
             return Array.Empty<OutboxMessage>();
         }
 
-        using (var updateCmd = dbConn.CreateCommand())
+        await using (var updateCmd = dbConn.CreateCommand())
         {
             updateCmd.Transaction = tx;
             var paramNames = new string[claimedIds.Count];
@@ -230,20 +303,21 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
                 paramNames[i] = pName;
                 var p = updateCmd.CreateParameter();
                 p.ParameterName = pName;
-                p.Value = claimedIds[i].ToString();
+                p.Value = claimedIds[i];
                 updateCmd.Parameters.Add(p);
             }
+
             var paramInClause = string.Join(",", paramNames);
             updateCmd.CommandText = _updateClaimedSql.Replace("{0}", paramInClause, StringComparison.Ordinal);
             var ownerParam = updateCmd.CreateParameter();
             ownerParam.ParameterName = "@OwnerId";
-            ownerParam.Value = _options.InstanceId;
+            ownerParam.Value = _instanceId;
             updateCmd.Parameters.Add(ownerParam);
             await updateCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var result = new List<OutboxMessage>(claimedIds.Count);
-        using (var hydrateCmd = dbConn.CreateCommand())
+        List<OutboxMessage> result;
+        await using (var hydrateCmd = dbConn.CreateCommand())
         {
             hydrateCmd.Transaction = tx;
             var paramNames = new string[claimedIds.Count];
@@ -253,49 +327,15 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
                 paramNames[i] = pName;
                 var p = hydrateCmd.CreateParameter();
                 p.ParameterName = pName;
-                p.Value = claimedIds[i].ToString();
+                p.Value = claimedIds[i];
                 hydrateCmd.Parameters.Add(p);
             }
+
             var paramInClause = string.Join(",", paramNames);
             hydrateCmd.CommandText = _hydrateSql.Replace("{0}", paramInClause, StringComparison.Ordinal);
 
-            using var reader = await hydrateCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!reader.HasRows) return result;
-
-            var idOrd = reader.GetOrdinal("id");
-            var messageTypeOrd = reader.GetOrdinal("type");
-            var payloadOrd = reader.GetOrdinal("payload");
-            var correlationIdOrd = reader.GetOrdinal("correlation_id");
-            var causationIdOrd = reader.GetOrdinal("causation_id");
-            var headersOrd = reader.GetOrdinal("headers_json");
-            var createdAtOrd = reader.GetOrdinal("created_at");
-            var processedAtOrd = reader.GetOrdinal("processed_at");
-            var deliverAtOrd = reader.GetOrdinal("deliver_at");
-            var stateOrd = reader.GetOrdinal("state");
-            var errorOrd = reader.GetOrdinal("error");
-            var retryCountOrd = reader.GetOrdinal("retry_count");
-
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                var state = (OutboxMessageStatus)reader.GetInt32(stateOrd);
-
-                var processedAt = reader.IsDBNull(processedAtOrd) ? (DateTime?)null : reader.GetDateTime(processedAtOrd);
-                var deliverAt = reader.IsDBNull(deliverAtOrd) ? (DateTime?)null : reader.GetDateTime(deliverAtOrd);
-
-                result.Add(new OutboxMessage(
-                    Id: reader.GetGuid(idOrd),
-                    MessageType: reader.GetString(messageTypeOrd),
-                    Payload: reader.GetFieldValue<byte[]>(payloadOrd),
-                    CorrelationId: reader.IsDBNull(correlationIdOrd) ? null : reader.GetString(correlationIdOrd),
-                    CausationId: reader.IsDBNull(causationIdOrd) ? null : reader.GetString(causationIdOrd),
-                    Headers: reader.GetFieldValue<byte[]>(headersOrd),
-                    CreatedAt: new DateTimeOffset(reader.GetDateTime(createdAtOrd), TimeSpan.Zero),
-                    ProcessedAt: processedAt.HasValue ? new DateTimeOffset(processedAt.Value, TimeSpan.Zero) : null,
-                    DeliverAt: deliverAt.HasValue ? new DateTimeOffset(deliverAt.Value, TimeSpan.Zero) : null,
-                    Status: (OutboxMessageStatus)state,
-                    RetryCount: reader.GetInt32(retryCountOrd),
-                    Error: reader.IsDBNull(errorOrd) ? null : reader.GetString(errorOrd)));
-            }
+            await using var reader = await hydrateCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            result = await ReadMessagesAsync(reader, claimedIds.Count, cancellationToken).ConfigureAwait(false);
         }
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -303,68 +343,163 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
     }
 
     /// <inheritdoc/>
-
-    public async ValueTask MarkAsDispatchedAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken cancellationToken = default)
+    public async ValueTask<OutboxMessage?> GetMessageAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        if (messages.Count == 0) return;
-
-        using var conn = (System.Data.Common.DbConnection)_connectionFactory();
+        await using var conn = (DbConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = conn.CreateCommand();
 
-        var paramNames = new string[messages.Count];
-        for (int i = 0; i < messages.Count; i++)
-        {
-            var pName = $"@p{i}";
-            paramNames[i] = pName;
-            var p = cmd.CreateParameter();
-            p.ParameterName = pName;
-            p.Value = messages[i].Id.ToString();
-            cmd.Parameters.Add(p);
-        }
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = _getMessageSql;
+        cmd.Parameters.Add(new MySqlParameter("@Id", id.ToString()));
 
-        cmd.CommandText = _markDispatchedSql.Replace("@Ids", $"({string.Join(",", paramNames)})", StringComparison.Ordinal);
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var list = await ReadMessagesAsync(reader, 1, cancellationToken).ConfigureAwait(false);
+        return list.Count > 0 ? list[0] : null;
     }
 
     /// <inheritdoc/>
+    public ValueTask<OutboxMessage?> GetMessageAsync(Guid id, DateTimeOffset? createdAtHint, CancellationToken cancellationToken = default) =>
+        GetMessageAsync(id, cancellationToken);
 
-    public async ValueTask MarkAsFailedAsync(IReadOnlyList<OutboxMessage> messages, string error, bool isDeadLetter = false, CancellationToken cancellationToken = default)
+    /// <inheritdoc/>
+    public async ValueTask MarkAsDispatchedAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken cancellationToken = default)
     {
-        if (messages.Count == 0) return;
-
-        using var conn = (System.Data.Common.DbConnection)_connectionFactory();
-        await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-
-        using var cmd = conn.CreateCommand();
-
-        var paramNames = new string[messages.Count];
-        for (int i = 0; i < messages.Count; i++)
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0)
         {
-            var pName = $"@p{i}";
-            paramNames[i] = pName;
-            var p = cmd.CreateParameter();
-            p.ParameterName = pName;
-            p.Value = messages[i].Id.ToString();
-            cmd.Parameters.Add(p);
+            return;
         }
 
-        cmd.CommandText = _markFailedSql.Replace("@Ids", $"({string.Join(",", paramNames)})", StringComparison.Ordinal);
-        cmd.Parameters.Add(new MySqlParameter("@State", isDeadLetter ? 4 : 3));
-        cmd.Parameters.Add(new MySqlParameter("@Error", error ?? (object)DBNull.Value));
+        await using var conn = (DbConnection)_connectionFactory();
+        await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        for (int offset = 0; offset < messages.Count; offset += MaxBatchChunkSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int chunkLength = Math.Min(MaxBatchChunkSize, messages.Count - offset);
+
+            await using var cmd = conn.CreateCommand();
+            var (inClause, fencePredicate) = BindFencedIdParameters(cmd, messages, offset, chunkLength);
+            cmd.Parameters.Add(new MySqlParameter("@OwnerId", _instanceId));
+            cmd.CommandText = _markDispatchedSql
+                .Replace("@Ids", inClause, StringComparison.Ordinal)
+                .Replace("@FencePredicate", fencePredicate, StringComparison.Ordinal);
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask MarkAsFailedAsync(IReadOnlyList<OutboxMessage> messages, string error, bool isDeadLetter = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0)
+        {
+            return;
+        }
+
+        await using var conn = (DbConnection)_connectionFactory();
+        await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        for (int offset = 0; offset < messages.Count; offset += MaxBatchChunkSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int chunkLength = Math.Min(MaxBatchChunkSize, messages.Count - offset);
+
+            await using var cmd = conn.CreateCommand();
+            var (inClause, fencePredicate) = BindFencedIdParameters(cmd, messages, offset, chunkLength);
+            cmd.CommandText = _markFailedSql
+                .Replace("@Ids", inClause, StringComparison.Ordinal)
+                .Replace("@FencePredicate", fencePredicate, StringComparison.Ordinal);
+            cmd.Parameters.Add(new MySqlParameter("@State", isDeadLetter ? 4 : 3));
+            cmd.Parameters.Add(new MySqlParameter("@Error", error ?? (object)DBNull.Value));
+            cmd.Parameters.Add(new MySqlParameter("@OwnerId", _instanceId));
+            cmd.Parameters.Add(new MySqlParameter("@MaxBackoffSeconds", Math.Max(1, _options.MaxBackoffSeconds)));
+
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<int> RenewLeaseAsync(
+        IReadOnlyList<OutboxMessage> messages,
+        TimeSpan leaseExtension,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (leaseExtension <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leaseExtension), leaseExtension, "Lease extension must be greater than TimeSpan.Zero.");
+        }
+
+        if (messages.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var conn = (DbConnection)_connectionFactory();
+        await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        int renewed = 0;
+        for (int offset = 0; offset < messages.Count; offset += MaxBatchChunkSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int chunkLength = Math.Min(MaxBatchChunkSize, messages.Count - offset);
+
+            await using var cmd = conn.CreateCommand();
+            var (inClause, fencePredicate) = BindFencedIdParameters(cmd, messages, offset, chunkLength);
+            cmd.Parameters.Add(new MySqlParameter("@OwnerId", _instanceId));
+            cmd.CommandText = _renewLeaseSql
+                .Replace("@Ids", inClause, StringComparison.Ordinal)
+                .Replace("@FencePredicate", fencePredicate, StringComparison.Ordinal);
+
+            renewed += await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return renewed;
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask ReleaseInFlightAsync(
+        IReadOnlyList<OutboxMessage> messages,
+        DateTimeOffset? deliverAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0)
+        {
+            return;
+        }
+
+        await using var conn = (DbConnection)_connectionFactory();
+        await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        for (int offset = 0; offset < messages.Count; offset += MaxBatchChunkSize)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int chunkLength = Math.Min(MaxBatchChunkSize, messages.Count - offset);
+
+            await using var cmd = conn.CreateCommand();
+            var (inClause, fencePredicate) = BindFencedIdParameters(cmd, messages, offset, chunkLength);
+            cmd.Parameters.Add(new MySqlParameter("@OwnerId", _instanceId));
+            cmd.Parameters.Add(new MySqlParameter("@DeliverAt", deliverAt.HasValue ? deliverAt.Value.UtcDateTime : (object)DBNull.Value));
+            cmd.CommandText = _releaseInFlightSql
+                .Replace("@Ids", inClause, StringComparison.Ordinal)
+                .Replace("@FencePredicate", fencePredicate, StringComparison.Ordinal);
+
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc/>
     public async ValueTask<int> ReclaimStaleMessagesAsync(TimeSpan staleTimeout, CancellationToken cancellationToken = default)
     {
-        using var conn = (System.Data.Common.DbConnection)_connectionFactory();
+        await using var conn = (DbConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = conn.CreateCommand();
+        await using var cmd = conn.CreateCommand();
         cmd.CommandText = _reclaimSql;
-        cmd.Parameters.Add(new MySqlParameter("@StaleSeconds", (int)staleTimeout.TotalSeconds));
-        cmd.Parameters.Add(new MySqlParameter("@MaxAgeDays", (int)_options.MaxMessageAge.TotalDays));
+        cmd.Parameters.Add(new MySqlParameter("@StaleSeconds", Math.Max(0, (int)staleTimeout.TotalSeconds)));
+        cmd.Parameters.Add(new MySqlParameter("@MaxRetryCount", _options.MaxRetryCount));
+        cmd.Parameters.Add(new MySqlParameter("@ReclaimLimit", Math.Max(1, _options.ReclaimBatchLimit)));
 
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -372,28 +507,29 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
     /// <inheritdoc/>
     public async ValueTask<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
     {
-        using var conn = (System.Data.Common.DbConnection)_connectionFactory();
+        await using var conn = (DbConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = conn.CreateCommand();
+        await using var cmd = conn.CreateCommand();
         cmd.CommandText = _countSql;
 
         var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-        return Convert.ToInt32(result, System.Globalization.CultureInfo.InvariantCulture);
+        return Convert.ToInt64(result, CultureInfo.InvariantCulture);
     }
 
     /// <inheritdoc/>
-
     public async ValueTask<int> PurgeDispatchedMessagesAsync(
         DateTimeOffset cutoff,
         int batchSize = 1000,
         CancellationToken cancellationToken = default)
     {
-        // Stryker disable once all 
-        if (batchSize <= 0) return 0;
+        if (batchSize <= 0)
+        {
+            return 0;
+        }
 
-        using var conn = (System.Data.Common.DbConnection)_connectionFactory();
+        await using var conn = (DbConnection)_connectionFactory();
         await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var cmd = conn.CreateCommand();
+        await using var cmd = conn.CreateCommand();
         cmd.CommandText = _purgeDispatchedSql;
 
         var pCutoff = cmd.CreateParameter();
@@ -408,4 +544,131 @@ public sealed class MariaDbOutboxRepository : IOutboxRepository
 
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    private static (DbConnection Connection, DbTransaction Transaction) ValidateTransaction(IOutboxTransactionContext transaction)
+    {
+        if (transaction is null)
+        {
+            throw new InvalidOperationException("Active database transaction is required.");
+        }
+
+        var conn = transaction.Connection as DbConnection
+            ?? throw new InvalidOperationException("Transaction connection is null.");
+
+        var dbTx = transaction.Transaction as DbTransaction
+            ?? throw new InvalidOperationException("Active database transaction is required.");
+
+        if (dbTx.Connection is not null && !ReferenceEquals(dbTx.Connection, conn))
+        {
+            throw new InvalidOperationException("Transaction does not belong to the provided connection.");
+        }
+
+        return (conn, dbTx);
+    }
+
+    private static async Task<List<OutboxMessage>> ReadMessagesAsync(
+        DbDataReader reader,
+        int capacity,
+        CancellationToken cancellationToken)
+    {
+        var result = new List<OutboxMessage>(capacity);
+        if (!reader.HasRows)
+        {
+            return result;
+        }
+
+        var idOrd = reader.GetOrdinal("id");
+        var messageTypeOrd = reader.GetOrdinal("type");
+        var payloadOrd = reader.GetOrdinal("payload");
+        var correlationIdOrd = reader.GetOrdinal("correlation_id");
+        var causationIdOrd = reader.GetOrdinal("causation_id");
+        var headersOrd = reader.GetOrdinal("headers_json");
+        var createdAtOrd = reader.GetOrdinal("created_at");
+        var processedAtOrd = reader.GetOrdinal("processed_at");
+        var deliverAtOrd = reader.GetOrdinal("deliver_at");
+        var stateOrd = reader.GetOrdinal("state");
+        var errorOrd = reader.GetOrdinal("error");
+        var retryCountOrd = reader.GetOrdinal("retry_count");
+        var fencingTokenOrd = TryGetOrdinal(reader, "fencing_token");
+
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var state = (OutboxMessageStatus)reader.GetInt32(stateOrd);
+            var processedAt = reader.IsDBNull(processedAtOrd) ? (DateTime?)null : reader.GetDateTime(processedAtOrd);
+            var deliverAt = reader.IsDBNull(deliverAtOrd) ? (DateTime?)null : reader.GetDateTime(deliverAtOrd);
+            var fencingToken = fencingTokenOrd >= 0 && !reader.IsDBNull(fencingTokenOrd)
+                ? Convert.ToInt64(reader.GetValue(fencingTokenOrd), CultureInfo.InvariantCulture)
+                : 0L;
+
+            result.Add(new OutboxMessage(
+                Id: reader.GetGuid(idOrd),
+                MessageType: reader.GetString(messageTypeOrd),
+                Payload: reader.IsDBNull(payloadOrd) ? "{}"u8.ToArray() : reader.GetFieldValue<byte[]>(payloadOrd),
+                CorrelationId: reader.IsDBNull(correlationIdOrd) ? null : reader.GetString(correlationIdOrd),
+                CausationId: reader.IsDBNull(causationIdOrd) ? null : reader.GetString(causationIdOrd),
+                Headers: reader.IsDBNull(headersOrd) ? "{}"u8.ToArray() : reader.GetFieldValue<byte[]>(headersOrd),
+                CreatedAt: new DateTimeOffset(reader.GetDateTime(createdAtOrd), TimeSpan.Zero),
+                ProcessedAt: processedAt.HasValue ? new DateTimeOffset(processedAt.Value, TimeSpan.Zero) : null,
+                DeliverAt: deliverAt.HasValue ? new DateTimeOffset(deliverAt.Value, TimeSpan.Zero) : null,
+                Status: state,
+                RetryCount: reader.GetInt32(retryCountOrd),
+                Error: reader.IsDBNull(errorOrd) ? null : reader.GetString(errorOrd))
+            {
+                FencingToken = fencingToken
+            });
+        }
+
+        return result;
+    }
+
+    private static int TryGetOrdinal(DbDataReader reader, string columnName)
+    {
+        int count = reader.FieldCount;
+        for (int i = 0; i < count; i++)
+        {
+            if (string.Equals(reader.GetName(i), columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static (string InClause, string FencePredicate) BindFencedIdParameters(
+        DbCommand cmd,
+        IReadOnlyList<OutboxMessage> messages,
+        int offset,
+        int chunkLength)
+    {
+        var inSb = new StringBuilder(chunkLength * 6 + 2);
+        var fenceSb = new StringBuilder(chunkLength * 56 + 2);
+        inSb.Append('(');
+        fenceSb.Append('(');
+
+        for (int i = 0; i < chunkLength; i++)
+        {
+            if (i > 0)
+            {
+                inSb.Append(',');
+                fenceSb.Append(" OR ");
+            }
+
+            var idParamName = $"@p{i}";
+            var fenceParamName = $"@f{i}";
+            inSb.Append(idParamName);
+            fenceSb.Append(CultureInfo.InvariantCulture, $"(id = {idParamName} AND ({fenceParamName} = 0 OR fencing_token = {fenceParamName}))");
+
+            var msg = messages[offset + i];
+            cmd.Parameters.Add(new MySqlParameter(idParamName, msg.Id.ToString()));
+            cmd.Parameters.Add(new MySqlParameter(fenceParamName, msg.FencingToken));
+        }
+
+        inSb.Append(')');
+        fenceSb.Append(')');
+        return (inSb.ToString(), fenceSb.ToString());
+    }
+
+    [GeneratedRegex("^[a-zA-Z0-9_]+$", RegexOptions.None, 1000)]
+    private static partial Regex SafeIdentifierRegex();
 }

@@ -19,14 +19,14 @@ namespace EricksonLopez.Outbox.Hosting;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Checks performed:</b>
+/// Checks performed:
+/// </para>
 /// <list type="bullet">
 ///   <item><description><see cref="IOutboxSerializer"/> — required for serialization of all messages.</description></item>
 ///   <item><description><see cref="IOutboxMessageTypeResolver"/> — required for alias resolution.</description></item>
 ///   <item><description><see cref="IOutboxRepository"/> — required for DB persistence.</description></item>
 ///   <item><description><see cref="EricksonLopez.Outbox.Dispatcher.OutboxDispatcherBackgroundService"/> — optional (warns if running in producer-only mode).</description></item>
 /// </list>
-/// </para>
 /// <para>
 /// This background service executes synchronously during application initialization.
 /// If any required service is missing, it throws an <see cref="InvalidOperationException"/>
@@ -54,7 +54,7 @@ internal sealed class OutboxStartupValidator : IHostedService
     /// </summary>
     /// <param name="cancellationToken">A cancellation token that indicates when the start process should abort.</param>
     /// <returns>A completed task if validation succeeds.</returns>
-    /// <exception cref="InvalidOperationException">One or more critical dependencies are missing from the DI container</exception>
+    /// <exception cref="InvalidOperationException">One or more critical dependencies are missing from the DI container.</exception>
     public Task StartAsync(CancellationToken cancellationToken)
     {
         ValidateCriticalDependencies();
@@ -71,9 +71,12 @@ internal sealed class OutboxStartupValidator : IHostedService
     private void ValidateCriticalDependencies()
     {
         var errors = new List<string>();
+        var scopeFactory = _serviceProvider.GetService<IServiceScopeFactory>();
+        using var scope = scopeFactory?.CreateScope();
+        var scopedProvider = scope?.ServiceProvider ?? _serviceProvider;
 
         // IOutboxSerializer - required for all message storage paths.
-        if (_serviceProvider.GetService<IOutboxSerializer>() is null)
+        if (scopedProvider.GetService<IOutboxSerializer>() is null)
         {
             errors.Add(
                 "IOutboxSerializer is not registered. " +
@@ -82,7 +85,7 @@ internal sealed class OutboxStartupValidator : IHostedService
         }
 
         // IOutboxMessageTypeResolver - required for type alias resolution.
-        if (_serviceProvider.GetService<IOutboxMessageTypeResolver>() is null)
+        if (scopedProvider.GetService<IOutboxMessageTypeResolver>() is null)
         {
             errors.Add(
                 "IOutboxMessageTypeResolver is not registered. " +
@@ -90,8 +93,8 @@ internal sealed class OutboxStartupValidator : IHostedService
                 "inside AddOutbox(options => { ... }).");
         }
 
-        // IOutboxRepository - required for persistence.
-        if (_serviceProvider.GetService<IOutboxRepository>() is null)
+        // IOutboxRepository - required for persistence (resolved within a scope to support AddScoped repositories).
+        if (scopedProvider.GetService<IOutboxRepository>() is null)
         {
             errors.Add(
                 "IOutboxRepository is not registered. " +
@@ -111,14 +114,17 @@ internal sealed class OutboxStartupValidator : IHostedService
 
         // OutboxDispatcherBackgroundService - optional but warn if missing.
         // We look for any IHostedService that is of type OutboxDispatcherBackgroundService.
-        var hasDispatcher = false;
-        var hostedServices = _serviceProvider.GetServices<IHostedService>();
-        foreach (var svc in hostedServices)
+        var hasDispatcher = _serviceProvider.GetService<Dispatcher.OutboxDispatcherBackgroundService>() is not null;
+        if (!hasDispatcher)
         {
-            if (svc is EricksonLopez.Outbox.Dispatcher.OutboxDispatcherBackgroundService)
+            var hostedServices = _serviceProvider.GetServices<IHostedService>();
+            foreach (var svc in hostedServices)
             {
-                hasDispatcher = true;
-                break;
+                if (svc is Dispatcher.OutboxDispatcherBackgroundService)
+                {
+                    hasDispatcher = true;
+                    break;
+                }
             }
         }
 
@@ -132,10 +138,7 @@ internal sealed class OutboxStartupValidator : IHostedService
         }
 
         // IDeadLetterRepository - ensure third-party implementations handle transaction=null.
-        // Zero-Reflection check: uses the IsFirstPartyImplementation DIM on IDeadLetterRepository
-        // instead of GetType().Name string comparison. First-party repos override the DIM to return true;
-        // third-party repos that don't override return false, triggering the advisory log.
-        var deadLetterRepo = _serviceProvider.GetService<IDeadLetterRepository>();
+        var deadLetterRepo = scopedProvider.GetService<IDeadLetterRepository>();
         if (deadLetterRepo is not null && !deadLetterRepo.IsFirstPartyImplementation)
         {
             _logger.ThirdPartyDeadLetterRepositoryRegistered(deadLetterRepo.GetType().ToString());

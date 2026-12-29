@@ -4,9 +4,9 @@
   <PropertyGroup>
     <Description>[INTEROP / COMPATIBILITY BRIDGE] NServiceBus integration for EricksonLopez.Outbox. Enables transactional outbox publishing within NServiceBus message pipelines.</Description>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;nservicebus;service-bus;message-bus;publish-subscribe</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <!-- NServiceBus message pipeline relies on runtime reflection and dynamic type scanning; AOT is not supported -->
+    <!-- EX-AOT-PARTIAL: NServiceBus message pipeline relies on runtime reflection and dynamic type scanning; AOT is not supported -->
     <IsAotCompatible>false</IsAotCompatible>
     <IsTrimmable>false</IsTrimmable>
     <EnableTrimAnalyzer>false</EnableTrimAnalyzer>

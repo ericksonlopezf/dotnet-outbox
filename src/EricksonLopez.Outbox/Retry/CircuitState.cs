@@ -3,7 +3,7 @@
 namespace EricksonLopez.Outbox.Retry;
 
 /// <summary>
-/// Represents the three states of a circuit breaker.
+/// Specifies the three states of a circuit breaker.
 /// </summary>
 public enum CircuitState
 {

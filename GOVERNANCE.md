@@ -8,7 +8,7 @@ The `EricksonLopez.Outbox` project operates under a benevolent dictator for now 
 
 ### Core Maintainers
 Core maintainers have write access to the repository, can merge Pull Requests, and cut releases.
-- **Erickson López** (Creator & BDFL)
+- **Erickson Lopez** (Creator & BDFL)
 
 *Responsibilities:*
 - Reviewing and merging architectural changes.

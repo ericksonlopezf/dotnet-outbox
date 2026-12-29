@@ -30,8 +30,6 @@ public class PostgreSqlOutboxSetupTests
 
         var hostedServices = provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>();
         hostedServices.Should().ContainSingle(s => s is PostgreSqlVersionValidator);
-
-        provider.GetRequiredService<IIdempotencyRepository>().Should().BeOfType<PostgreSqlIdempotencyRepository>();
     }
 
     [Fact]

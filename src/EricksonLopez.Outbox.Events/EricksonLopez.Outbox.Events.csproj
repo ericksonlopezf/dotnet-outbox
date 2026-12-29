@@ -3,7 +3,7 @@
   <PropertyGroup>
     <Description>EricksonLopez.Events integration for EricksonLopez.Outbox. Provides an IEventPublisher implementation backed by transactional outbox for reliable at-least-once domain and integration event delivery.</Description>
     <PackageTags>$(CommonPackageTags);outbox;transactional-outbox;domain-events;integration-events;event-driven;native-aot</PackageTags>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
@@ -13,9 +13,13 @@
     <ProjectReference Include="..\EricksonLopez.Outbox\EricksonLopez.Outbox.csproj" />
     <ProjectReference Include="..\EricksonLopez.Outbox.Abstractions\EricksonLopez.Outbox.Abstractions.csproj" />
     <ProjectReference Include="..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj" 
-                      Condition="Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj')" />
+                      Condition="'$(UseLocalSiblingProjects)' == 'true' And Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj')" />
     <PackageReference Include="EricksonLopez.Events.Contracts" 
-                      Condition="!Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj')" />
+                      Condition="'$(UseLocalSiblingProjects)' != 'true' Or !Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.Contracts\EricksonLopez.Events.Contracts.csproj')" />
+    <ProjectReference Include="..\..\..\dotnet-events\src\EricksonLopez.Events.CloudEvents\EricksonLopez.Events.CloudEvents.csproj" 
+                      Condition="'$(UseLocalSiblingProjects)' == 'true' And Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.CloudEvents\EricksonLopez.Events.CloudEvents.csproj')" />
+    <PackageReference Include="EricksonLopez.Events.CloudEvents" 
+                      Condition="'$(UseLocalSiblingProjects)' != 'true' Or !Exists('..\..\..\dotnet-events\src\EricksonLopez.Events.CloudEvents\EricksonLopez.Events.CloudEvents.csproj')" />
   </ItemGroup>
 
   <ItemGroup>

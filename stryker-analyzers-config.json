@@ -32,10 +32,8 @@
       "GetHashCode",
       "Equals"
     ],
-    "ignore-mutations": [
-      "Initializer",
-      "String"
-    ],
+    "ignore-mutations": [],
+    "coverage-analysis": "off",
     "concurrency": 2
   }
 }

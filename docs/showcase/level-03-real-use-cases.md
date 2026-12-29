@@ -62,47 +62,51 @@ public class OrderService
 }
 ```
 
-### Billing Service (Idempotent Consumer)
+### Billing Service (Two-Phase Idempotent Consumer)
 
-The `IInboxIdempotencyChecker` interface prevents duplicate processing. The key method is `ShouldProcessAsync`, which requires a **unique `consumerId`** per consumer:
+The dual-family `IIdempotencyChecker` contract (`EricksonLopez.Inbox`) prevents duplicate processing via `ExecuteIdempotentlyAsync`, scoping each claim to a deterministic **`consumerId`** and enclosing execution inside the consumer's `IInboxTransactionContext`:
 
 ```csharp
-using EricksonLopez.Outbox.Idempotency;
-using EricksonLopez.Outbox.Persistence;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.Inbox;
 
 public class BillingConsumer
 {
-    private readonly IInboxIdempotencyChecker _inbox;
+    private readonly IIdempotencyChecker _inbox;
     private readonly BillingDbContext _db;
 
     // A stable, unique ID for THIS consumer.
     // Never reuse OutboxConstants.DispatcherConsumerId ("outbox-dispatcher").
     private const string ConsumerId = "billing-service.order-created-handler";
 
-    public BillingConsumer(IInboxIdempotencyChecker inbox, BillingDbContext db)
+    public BillingConsumer(IIdempotencyChecker inbox, BillingDbContext db)
         => (_inbox, _db) = (inbox, db);
 
-    public async Task HandleAsync(
+    public async Task<bool> HandleAsync(
         OrderCreatedEvent evt,
         string messageId,
-        IOutboxTransactionContext transaction,
+        IInboxTransactionContext transaction,
         CancellationToken ct)
     {
-        // Idempotency check — atomically inserts a record.
-        // Returns false if this (messageId, consumerId) pair was already processed.
-        if (!await _inbox.ShouldProcessAsync(messageId, ConsumerId, transaction, ct))
-            return; // Duplicate — skip silently
-
-        // Business logic (executes at most once per unique messageId + consumerId combination)
-        var invoice = new Invoice { OrderId = evt.OrderId, Amount = evt.Total };
-        _db.Invoices.Add(invoice);
-        await _db.SaveChangesAsync(ct);
+        return await _inbox.ExecuteIdempotentlyAsync(
+            messageId,
+            ConsumerId,
+            async token =>
+            {
+                var invoice = new Invoice { OrderId = evt.OrderId, Amount = evt.Total };
+                _db.Invoices.Add(invoice);
+                await _db.SaveChangesAsync(token);
+            },
+            transaction,
+            ct);
     }
 }
 ```
 
 > [!IMPORTANT]
-> Always provide an **explicit, stable `consumerId`** (e.g., `"billing-service.order-created-handler"`). This ensures idempotency records are isolated per consumer. Reusing `OutboxConstants.DispatcherConsumerId` will cause collisions with the dispatcher's internal deduplication.
+> Always provide an **explicit, stable `consumerId`** (e.g., `"billing-service.order-created-handler"`). `ExecuteIdempotentlyAsync` returns `true` when executed for the first time and `false` when already completed, throwing `InboxMessageInProgressException` if another worker holds an active `InProgress` lease. Also demonstrated in `Levels/Level03_RealWorldDomainScenarios.cs`: CloudEvents v1.0 envelope bridging via `CloudEventOutboxBridge` and `IOutboxExtensions.Publish<T>` metadata headers.
 
 ---
 
@@ -225,15 +229,6 @@ The `IBrokerSelector` (internal) receives every message's type alias and dispatc
 Collect domain events within your aggregate root and flush them to the outbox atomically via a Unit of Work:
 
 ```csharp
-public abstract class AggregateRoot
-{
-    private readonly List<object> _domainEvents = [];
-    public IReadOnlyList<object> DomainEvents => _domainEvents;
-    protected void AddDomainEvent(object evt) => _domainEvents.Add(evt);
-    public void ClearDomainEvents() => _domainEvents.Clear();
-}
-
-// In your Unit of Work / SaveChanges override:
 public async Task CommitAsync(CancellationToken ct)
 {
     await using var tx = await _db.Database.BeginTransactionAsync(ct);
@@ -254,6 +249,14 @@ public async Task CommitAsync(CancellationToken ct)
 
     await _db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
+}
+
+public abstract class AggregateRoot
+{
+    private readonly List<object> _domainEvents = [];
+    public IReadOnlyList<object> DomainEvents => _domainEvents;
+    protected void AddDomainEvent(object evt) => _domainEvents.Add(evt);
+    public void ClearDomainEvents() => _domainEvents.Clear();
 }
 ```
 

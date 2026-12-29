@@ -3,7 +3,7 @@
 namespace EricksonLopez.Outbox;
 
 /// <summary>
-/// Thrown when the startup validator detects missing or misconfigured required services.
+/// Represents the exception thrown when the startup validator detects missing or misconfigured required services.
 /// </summary>
 public sealed class OutboxConfigurationException : OutboxException
 {

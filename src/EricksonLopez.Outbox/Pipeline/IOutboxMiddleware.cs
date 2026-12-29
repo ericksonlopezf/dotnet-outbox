@@ -16,7 +16,10 @@ public interface IOutboxMiddleware
     /// <param name="metadata">The metadata associated with the outbox message.</param>
     /// <param name="next">The next delegate in the pipeline chain.</param>
     /// <param name="cancellationToken">A token that can be used to cancel the middleware execution.</param>
-    /// <returns>A task representing the asynchronous operation, containing the <see cref="DispatchResult"/>.</returns>
+    /// <returns>
+    /// A <see cref="ValueTask{TResult}"/> representing the asynchronous (or synchronously completed) middleware execution.
+    /// The result contains the <see cref="DispatchResult"/>.
+    /// </returns>
     ValueTask<DispatchResult> InvokeAsync(
         OutboxMessage message,
         OutboxMessageMetadata metadata,

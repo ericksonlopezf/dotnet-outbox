@@ -5,91 +5,124 @@ using System.Buffers;
 namespace EricksonLopez.Outbox.Serialization;
 
 /// <summary>
-/// An <see cref="IBufferWriter{T}"/> implementation that uses <see cref="ArrayPool{T}"/>.
-/// MUST be disposed to return the rented array to the pool.
+/// Provides an <see cref="IBufferWriter{T}"/> implementation that uses <see cref="ArrayPool{T}"/>.
+/// Must be disposed to return the rented array to the pool.
 /// </summary>
 internal sealed class ArrayPoolBufferWriter<T> : IBufferWriter<T>, IDisposable
 {
-    private T[] _buffer;
+    private T[]? _buffer;
     private int _index;
     private const int DefaultInitialBufferSize = 256;
 
     public ArrayPoolBufferWriter(int initialCapacity = DefaultInitialBufferSize)
     {
         if (initialCapacity <= 0)
+        {
             throw new ArgumentException("Initial capacity must be greater than zero.", nameof(initialCapacity));
+        }
 
         _buffer = ArrayPool<T>.Shared.Rent(initialCapacity);
         _index = 0;
     }
 
-    public ReadOnlyMemory<T> WrittenMemory => _buffer.AsMemory(0, _index);
-    public ReadOnlySpan<T> WrittenSpan => _buffer.AsSpan(0, _index);
-    public int WrittenCount => _index;
-    public int Capacity => _buffer.Length;
+    public ReadOnlyMemory<T> WrittenMemory => GetBufferOrThrow().AsMemory(0, _index);
+
+    public ReadOnlySpan<T> WrittenSpan => GetBufferOrThrow().AsSpan(0, _index);
+
+    public int WrittenCount
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_buffer is null, this);
+            return _index;
+        }
+    }
+
+    public int Capacity => GetBufferOrThrow().Length;
 
     public void Clear()
     {
+        ObjectDisposedException.ThrowIf(_buffer is null, this);
         _index = 0;
     }
 
     public void Advance(int count)
     {
+        var buffer = GetBufferOrThrow();
         if (count < 0)
+        {
             throw new ArgumentException("Count cannot be negative.", nameof(count));
-        if (_index > _buffer.Length - count)
+        }
+
+        if (_index > buffer.Length - count)
+        {
             throw new InvalidOperationException("Advanced past capacity.");
+        }
 
         _index += count;
     }
 
     public Memory<T> GetMemory(int sizeHint = 0)
     {
-        CheckAndResizeBuffer(sizeHint);
-        return _buffer.AsMemory(_index);
+        var buffer = CheckAndResizeBuffer(sizeHint);
+        return buffer.AsMemory(_index);
     }
 
     public Span<T> GetSpan(int sizeHint = 0)
     {
-        CheckAndResizeBuffer(sizeHint);
-        return _buffer.AsSpan(_index);
+        var buffer = CheckAndResizeBuffer(sizeHint);
+        return buffer.AsSpan(_index);
     }
 
-    private void CheckAndResizeBuffer(int sizeHint)
+    private T[] CheckAndResizeBuffer(int sizeHint)
     {
+        var buffer = GetBufferOrThrow();
         if (sizeHint < 0)
+        {
             throw new ArgumentException("Size hint cannot be negative.", nameof(sizeHint));
+        }
 
         if (sizeHint == 0)
-            sizeHint = 1;
-
-        if (sizeHint > _buffer.Length - _index)
         {
-            int newSize = CalculateNewSize(_buffer.Length, sizeHint);
+            sizeHint = 1;
+        }
+
+        if (sizeHint > buffer.Length - _index)
+        {
+            int newSize = CalculateNewSize(buffer.Length, sizeHint);
 
             var newBuffer = ArrayPool<T>.Shared.Rent(newSize);
-            _buffer.AsSpan(0, _index).CopyTo(newBuffer);
-            ReturnArrayToPool(_buffer);
-            _buffer = newBuffer;
+            buffer.AsSpan(0, _index).CopyTo(newBuffer);
+            ReturnArrayToPool(buffer);
+            _buffer = buffer = newBuffer;
         }
+
+        return buffer;
     }
 
     public void Dispose()
     {
-        if (_buffer != null)
+        var buffer = _buffer;
+        if (buffer != null)
         {
-            ReturnArrayToPool(_buffer);
-            _buffer = null!;
+            _buffer = null;
+            ReturnArrayToPool(buffer);
         }
     }
 
+    private T[] GetBufferOrThrow()
+    {
+        var buffer = _buffer;
+        ObjectDisposedException.ThrowIf(buffer is null, this);
+        return buffer;
+    }
 
     private static void ReturnArrayToPool(T[] array)
     {
         ArrayPool<T>.Shared.Return(array, clearArray: true);
     }
 
-    internal const int MaxDoublingCapacity = int.MaxValue / 2; // 1,073,741,823
+    internal static readonly int MaxDoublingCapacity = Array.MaxLength / 2;
 
     internal static int CalculateNewSize(int currentLength, int sizeHint)
     {
@@ -99,8 +132,10 @@ internal sealed class ArrayPoolBufferWriter<T> : IBufferWriter<T>, IDisposable
             growBy = sizeHint;
         }
 
-        if (currentLength > int.MaxValue - growBy)
+        if (currentLength > Array.MaxLength - growBy)
+        {
             throw new InvalidOperationException("Requested buffer size is too large.");
+        }
 
         return currentLength + growBy;
     }

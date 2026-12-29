@@ -8,11 +8,11 @@ This directory contains executable reference applications and showcase implement
 
 ## 1. `Sample.OrderService` Overview
 
-`Sample.OrderService` is an enterprise-grade ASP.NET Core Minimal API service demonstrating NativeAOT compatibility, the Transactional Outbox pattern, Idempotent Consumer (Inbox) patterns, OpenTelemetry diagnostics, and health monitoring.
+`Sample.OrderService` is an ASP.NET Core Minimal API reference service demonstrating NativeAOT compatibility, the Transactional Outbox pattern, Idempotent Consumer (Inbox) patterns, OpenTelemetry diagnostics, and health monitoring.
 
 ### Key Capabilities Demonstrated
 - **Transactional Consistency**: Atomically persists business state and outbox messages using raw ADO.NET (`PostgreSqlOutboxRepository`) and EF Core interceptors (`PublishDomainEventsInterceptor`).
-- **Idempotent Ingestion**: Enforces deduplication using `EricksonLopez.Outbox.Inbox` and HTTP `Idempotency-Key` headers (`EricksonLopez.Outbox.Inbox.AspNetCore`).
+- **Idempotent Ingestion**: Enforces deduplication using `EricksonLopez.Inbox` (and SQL/ORM stores `EricksonLopez.Inbox.*`) plus HTTP `Idempotency-Key` headers (`EricksonLopez.Inbox.AspNetCore`).
 - **Asynchronous Polling & Dispatch**: Background worker draining bounded channels with adaptive polling and concurrency controls.
 - **Dead-Letter Resiliency**: Captures exhausted failures with compile-time regex credential sanitization (`DefaultErrorSanitizer` / `CustomErrorSanitizer`).
 - **Telemetry & Tracing**: Native OpenTelemetry instrumentation exporting traces and metrics via OTLP to Seq.

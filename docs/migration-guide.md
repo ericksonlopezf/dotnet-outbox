@@ -5,6 +5,8 @@
 This guide describes breaking changes introduced across versions of `EricksonLopez.Outbox`
 and how to adapt your code.
 
+For the `v3.0.0` to `v4.0.0` upgrade (including the unified `EricksonLopez.Inbox.*` family, two-phase `IInboxStore` lease protocol, `FencingToken`, `EricksonLopez.Outbox.Testing` extraction, CloudEvents v1.0 envelope mapping, and upstream `3.0.0` package upgrades), see [`docs/migration-v4.md`](migration-v4.md).
+
 ---
 
 ## Migrating from v1.0.0 to v2.0.0
@@ -13,7 +15,7 @@ and how to adapt your code.
 
 ### 1. `IIntegrationEvent` Interface Deletion
 - **Change**: `IIntegrationEvent : IMessage` has been deleted from `EricksonLopez.Outbox.Contracts`.
-- **Action**: Remove `: IIntegrationEvent` from your message classes/records. Decorate POCO message models with `[OutboxMessage(Topic = "...")]` or use the first-class domain event publishers in `EricksonLopez.Outbox.Events` / `EricksonLopez.Outbox.Inbox.Events`.
+- **Action**: Remove `: IIntegrationEvent` from your message classes/records. Decorate POCO message models with `[OutboxMessage(Topic = "...")]` or use the first-class domain event publishers in `EricksonLopez.Outbox.Events` / `EricksonLopez.Inbox.Events`.
 
 ```diff
 - public sealed record OrderCreatedEvent(Guid Id, decimal Amount) : IIntegrationEvent;

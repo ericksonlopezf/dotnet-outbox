@@ -6,30 +6,19 @@ using Microsoft.Extensions.Logging;
 namespace EricksonLopez.Outbox.Diagnostics;
 
 /// <summary>
-/// Provides source-generated log messages (via <c>[LoggerMessage]</c> attribute) for all hot-path log calls.
-///
-/// <para>
-/// Why: The previous implementation used direct _logger.LogXxx() calls everywhere, which allocate
-/// a params object[] for each call site on every invocation, even if logging is disabled.
-/// [LoggerMessage] generates static delegates at compile time that short-circuit on disabled
-/// log levels with zero allocation.
-/// </para>
-///
-/// <para>
-/// All hot-path messages (dispatched, failed, dead-lettered, retried) must use this pattern.
-/// </para>
-///
-/// <para>
-/// <b>Note for contributors (G13.1):</b> Declared <c>static partial</c> because the
-/// C# compiler requires <c>partial</c> for source-generated <c>[LoggerMessage]</c> methods.
-/// The compiler generates a companion file (<c>OutboxLogMessages.g.cs</c>) in <c>obj/</c>.
-/// There is <b>no manually-authored counterpart file</b> — this file is the single source of truth
-/// for all log message definitions. Do not create another <c>partial class OutboxLogMessages</c> file.
-/// </para>
+/// Provides source-generated log messages (via <see cref="LoggerMessageAttribute"/>) for hot-path outbox logging calls.
 /// </summary>
+/// <remarks>
+/// <para>
+/// <c>[LoggerMessage]</c> generates static delegates at compile time that short-circuit on disabled
+/// log levels without allocating <c>params object[]</c> arrays on hot paths.
+/// </para>
+/// <para>
+/// Declared <see langword="static"/> <c>partial</c> to pair with compiler-emitted source generation (<c>OutboxLogMessages.g.cs</c>).
+/// </para>
+/// </remarks>
 public static partial class OutboxLogMessages
 {
-    // --- Dispatcher hot-path messages ---
 
     /// <summary>Logs the successful dispatch of an outbox message to the message broker.</summary>
     /// <param name="logger">The logger instance to write the event to.</param>
@@ -164,8 +153,6 @@ public static partial class OutboxLogMessages
         Exception exception,
         Guid messageId);
 
-    // --- Startup / configuration messages ---
-
     /// <summary>Logs when outbox startup validation encounters critical configuration or registration errors.</summary>
     /// <param name="logger">The logger instance to write the event to.</param>
     /// <param name="errorCount">The total number of validation errors detected.</param>
@@ -219,24 +206,14 @@ public static partial class OutboxLogMessages
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>F-04 AUDIT FIX — DLQ INSERT failure recovery:</b><br/>
-    /// When <c>IDeadLetterRepository.InsertAsync</c> throws, the dead-letter record is lost from the
-    /// DLQ table. Without this log, operators would only know the message ID (from DlqInsertFailed)
-    /// but would have no access to the original payload for manual recovery or replay.
+    /// When <c>IDeadLetterRepository.InsertAsync</c> throws, the dead-letter record cannot be persisted to the
+    /// DLQ table. This log emits the message payload as a structured field so log aggregators
+    /// can be queried for <c>DlqPayloadFallback</c> events for operator recovery.
     /// </para>
     /// <para>
-    /// This log emits the message payload as a structured field so that log aggregators (Seq, Loki,
-    /// Elasticsearch, Azure Monitor) can be queried for all <c>DlqPayloadFallback</c> events and the
-    /// payloads can be replayed without requiring access to the database.
-    /// </para>
-    /// <para>
-    /// <b>Security note:</b> The payload is written to logs as-is (truncated to <c>MaxPayloadSizeInBytes</c>
-    /// to prevent log flooding). If payloads contain PII or secrets, ensure your log aggregator
-    /// applies appropriate access controls and retention policies to this event stream.
-    /// </para>
-    /// <para>
-    /// This log is suppressed when the payload exceeds <c>OutboxRuntimeOptions.MaxPayloadSizeInBytes</c>
-    /// to prevent single large messages from flooding the log infrastructure.
+    /// Security note: the payload is written to logs up to <c>OutboxRuntimeOptions.MaxPayloadSizeInBytes</c>.
+    /// When payloads contain PII or secrets, apply appropriate access controls and retention policies to log streams.
+    /// Calls with payloads exceeding <c>MaxPayloadSizeInBytes</c> are suppressed by the caller to avoid log flooding.
     /// </para>
     /// </remarks>
     /// <param name="logger">The logger instance to write the event to.</param>
@@ -260,8 +237,6 @@ public static partial class OutboxLogMessages
         int retryCount,
         string reason,
         string payloadJson);
-
-    // --- Poller messages ---
 
     /// <summary>Logs when the outbox background poller starts polling the database for pending messages.</summary>
     /// <param name="logger">The logger instance to write the event to.</param>
@@ -318,8 +293,6 @@ public static partial class OutboxLogMessages
         Level = LogLevel.Warning,
         Message = "Reclaimed {Count} stale InFlight messages back to Pending.")]
     public static partial void ReclaimedStaleMessages(this ILogger logger, int count);
-
-    // --- Idempotency / inbox messages ---
 
     /// <summary>Logs the startup of the inbox cleanup background service.</summary>
     /// <param name="logger">The logger instance to write the event to.</param>
@@ -381,7 +354,7 @@ public static partial class OutboxLogMessages
         this ILogger logger,
         Guid messageId);
 
-    // P1-FIX: Source-generate the DB retry warning to eliminate params object[] allocation in hot path.
+    // -FIX: Source-generate the DB retry warning to eliminate params object[] allocation in hot path.
     /// <summary>Logs a transient database error retry attempt during an outbox persistence operation.</summary>
     /// <param name="logger">The logger instance to write the event to.</param>
     /// <param name="exception">The transient database exception that triggered the retry.</param>
@@ -398,7 +371,7 @@ public static partial class OutboxLogMessages
         int attempt,
         int maxAttempts);
 
-    // P1-FIX: Source-generate dispatcher lifecycle logs to eliminate params object[] allocations.
+    // -FIX: Source-generate dispatcher lifecycle logs to eliminate params object[] allocations.
     /// <summary>Logs the startup of the outbox dispatcher background service with its operational parameters.</summary>
     /// <param name="logger">The logger instance to write the event to.</param>
     /// <param name="maxDOP">The maximum degree of parallelism for concurrent dispatching.</param>
@@ -454,7 +427,7 @@ public static partial class OutboxLogMessages
     /// <param name="logger">The logger instance to write the event to.</param>
     /// <param name="consumerId">The zero-based index or identifier of the stopped consumer worker.</param>
     [LoggerMessage(
-        EventId = 10107,
+        EventId = 10113,
         EventName = "DispatcherConsumerStopped",
         Level = LogLevel.Debug,
         Message = "Outbox dispatch consumer #{ConsumerId} stopped.")]

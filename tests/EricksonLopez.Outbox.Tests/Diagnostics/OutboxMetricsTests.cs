@@ -17,7 +17,7 @@ public class OutboxMetricsTests
 
         metrics.Meter.Should().NotBeNull();
         metrics.Meter.Name.Should().Be(OutboxMetrics.MeterName);
-        metrics.Meter.Version.Should().Be("3.0.0");
+        metrics.Meter.Version.Should().Be("5.0.0");
 
         metrics.MessagesDispatched.Should().NotBeNull();
         metrics.MessagesDispatched.Name.Should().Be("messaging.outbox.messages.dispatched");
@@ -80,7 +80,7 @@ public class OutboxMetricsTests
         using var metrics = new OutboxMetrics(factory);
 
         metrics.Meter.Should().BeSameAs(customMeter);
-        factory.Received(1).Create(Arg.Is<MeterOptions>(o => o.Name == OutboxMetrics.MeterName && o.Version == "3.0.0"));
+        factory.Received(1).Create(Arg.Is<MeterOptions>(o => o.Name == OutboxMetrics.MeterName && o.Version == "5.0.0"));
     }
 
     [Fact]
@@ -225,6 +225,43 @@ public class OutboxMetricsTests
 
         recordedDuration.Should().Be(0.42);
         recordedTag.Should().Be("OrderCreatedEvent");
+    }
+
+    [Fact]
+    public void RecordStoreDuration_WhenIncludeMessageTypeTagFalse_OmitsTagAndClampsNegativeDuration()
+    {
+        using var metrics = new OutboxMetrics();
+        double recordedDuration = -1;
+        bool sawMessageTypeTag = false;
+
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument == metrics.StoreDuration)
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<double>((instrument, measurement, tags, state) =>
+        {
+            if (instrument == metrics.StoreDuration)
+            {
+                recordedDuration = measurement;
+                foreach (var tag in tags)
+                {
+                    if (tag.Key == "message_type")
+                    {
+                        sawMessageTypeTag = true;
+                    }
+                }
+            }
+        });
+        listener.Start();
+
+        metrics.RecordStoreDuration(-0.5, "OrderCreatedEvent", includeMessageTypeTag: false);
+
+        recordedDuration.Should().Be(0.0);
+        sawMessageTypeTag.Should().BeFalse();
     }
 }
 

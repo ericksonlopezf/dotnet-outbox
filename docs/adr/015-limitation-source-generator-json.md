@@ -46,17 +46,17 @@ was introduced to allow straightforward registration of the consumer's own conte
 
 ```csharp
 // Step 1: Copy the template from obj/OutboxJsonContext.g.cs into your project
-// Step 2: Annotate your message types
-[JsonSerializable(typeof(OrderPlacedEvent))]
-[JsonSerializable(typeof(PaymentProcessedEvent))]
-public partial class MyOutboxJsonContext : JsonSerializerContext { }
-
-// Step 3: Register the context
+// Step 2: Register the context
 builder.Services.AddOutbox(options =>
 {
     options.UseSerializer(new NativeAotJsonSerializer(MyOutboxJsonContext.Default));
     options.UseGeneratedTypes(MyOutboxJsonContext.Default);
 });
+
+// Step 3: Annotate your message types (type declarations must follow top-level statements)
+[JsonSerializable(typeof(OrderPlacedEvent))]
+[JsonSerializable(typeof(PaymentProcessedEvent))]
+public partial class MyOutboxJsonContext : JsonSerializerContext { }
 ```
 
 ## Consequences

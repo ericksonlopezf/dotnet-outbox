@@ -26,6 +26,7 @@
   "packages": {
     ".": {
       "release-type": "simple",
+      "release-as": "4.0.0",
       "package-name": "EricksonLopez.Outbox",
       "skip-changelog": true,
       "component": "core"
