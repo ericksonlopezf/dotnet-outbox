@@ -54,9 +54,9 @@ locking capabilities.
 | **SQL Server** | `EricksonLopez.Outbox.Storage.SqlServer` | `EricksonLopez.Inbox.SqlServer` | `Microsoft.Data.SqlClient` (`7.1.0`) | `WITH (UPDLOCK, READPAST)` | ✅ Recommended |
 | **MySQL** | `EricksonLopez.Outbox.Storage.MySql` | `EricksonLopez.Inbox.MySql` | `MySqlConnector` (`2.6.2`) | `FOR UPDATE SKIP LOCKED` (MySQL 8.0+) | ✅ Recommended |
 | **MariaDB** | `EricksonLopez.Outbox.Storage.MariaDb` | `EricksonLopez.Inbox.MariaDb` | `MySqlConnector` (`2.6.2`) | `FOR UPDATE SKIP LOCKED` (MariaDB 10.6+) | ✅ Recommended |
-| **Oracle** | `EricksonLopez.Outbox.Storage.Oracle` | `EricksonLopez.Inbox.Oracle` | `Oracle.ManagedDataAccess.Core` (`23.26.301`) | `FOR UPDATE SKIP LOCKED` (12c+) | ✅ Recommended |
+| **Oracle** | `EricksonLopez.Outbox.Storage.Oracle` | `EricksonLopez.Inbox.Oracle` | `Oracle.ManagedDataAccess.Core` (`23.26.401`) | `FOR UPDATE SKIP LOCKED` (12c+) | ✅ Recommended |
 | **MongoDB** | `EricksonLopez.Outbox.Storage.MongoDb` | — (Use Outbox deduplication / EF Core) | `MongoDB.Driver` (`3.12.0`) | Atomic `FindOneAndUpdate` + `IClientSessionHandle` | ✅ Recommended |
-| **SQLite** | `EricksonLopez.Outbox.Storage.Sqlite` | `EricksonLopez.Inbox.Sqlite` | `Microsoft.Data.Sqlite` (`10.0.12`) | Table-level locking (WAL mode) | ⚠️ Dev/Testing Only |
+| **SQLite** | `EricksonLopez.Outbox.Storage.Sqlite` | `EricksonLopez.Inbox.Sqlite` | `Microsoft.Data.Sqlite` (`11.0.1`) | Table-level locking (WAL mode) | ⚠️ Dev/Testing Only |
 
 ## Message Brokers Compatibility
 
@@ -64,13 +64,13 @@ Each broker has its own dedicated package under `EricksonLopez.Outbox.Brokers.*`
 
 | Broker | Package | Underlying SDK | Delivery Semantics |
 |---|---|---|---|
-| **RabbitMQ** | `EricksonLopez.Outbox.Brokers.RabbitMQ` | `RabbitMQ.Client` `7.2.2` | At-Least-Once |
-| **Apache Kafka** | `EricksonLopez.Outbox.Brokers.Kafka` | `Confluent.Kafka` `2.15.1` | At-Least-Once |
+| **RabbitMQ** | `EricksonLopez.Outbox.Brokers.RabbitMQ` | `RabbitMQ.Client` `7.3.1` | At-Least-Once |
+| **Apache Kafka** | `EricksonLopez.Outbox.Brokers.Kafka` | `Confluent.Kafka` `2.16.0` | At-Least-Once |
 | **Azure Service Bus** | `EricksonLopez.Outbox.Brokers.AzureServiceBus` | `Azure.Messaging.ServiceBus` `7.21.0` | At-Least-Once |
 | **Azure Event Hubs** | `EricksonLopez.Outbox.Brokers.AzureEventHubs` | `Azure.Messaging.EventHubs` `5.12.2` | At-Least-Once |
-| **AWS SQS** | `EricksonLopez.Outbox.Brokers.AwsSqs` | `AWSSDK.SQS` `4.0.100.14` | At-Least-Once |
-| **Google Pub/Sub** | `EricksonLopez.Outbox.Brokers.GooglePubSub` | `Google.Cloud.PubSub.V1` `3.38.0` | At-Least-Once |
-| **NATS** | `EricksonLopez.Outbox.Brokers.Nats` | `NATS.Client.Core` `3.2.0` | At-Least-Once |
+| **AWS SQS** | `EricksonLopez.Outbox.Brokers.AwsSqs` | `AWSSDK.SQS` `4.1.100.2` | At-Least-Once |
+| **Google Pub/Sub** | `EricksonLopez.Outbox.Brokers.GooglePubSub` | `Google.Cloud.PubSub.V1` `3.40.0` | At-Least-Once |
+| **NATS** | `EricksonLopez.Outbox.Brokers.Nats` | `NATS.Client.Core` `3.4.1` | At-Least-Once |
 | **Redis Streams** | `EricksonLopez.Outbox.Brokers.RedisStreams` | `StackExchange.Redis` `3.3.1` | At-Least-Once |
 
 ## ORM and Data Access Compatibility

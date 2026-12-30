@@ -885,10 +885,10 @@ All 44 packable `src/` packages with their exact `<PackageId>`, target framework
 | `EricksonLopez.Outbox.Brokers.Kafka` | `net10.0` | ✅ | ✅ | `Confluent.Kafka` 2.x |
 | `EricksonLopez.Outbox.Brokers.AzureServiceBus` | `net10.0` | ✅ | ✅ | `Azure.Messaging.ServiceBus` 7.x |
 | `EricksonLopez.Outbox.Brokers.AzureEventHubs` | `net10.0` | ✅ | ✅ | `Azure.Messaging.EventHubs` 5.x |
-| `EricksonLopez.Outbox.Brokers.AwsSqs` | `net10.0` | ✅ | ✅ | `AWSSDK.SQS` 3.x |
+| `EricksonLopez.Outbox.Brokers.AwsSqs` | `net10.0` | ✅ | ✅ | `AWSSDK.SQS` `4.x` (`4.1.100.2`) |
 | `EricksonLopez.Outbox.Brokers.GooglePubSub` | `net10.0` | ❌ | ❌ | `Google.Protobuf` (`IsAotCompatible=false`) |
-| `EricksonLopez.Outbox.Brokers.Nats` | `net10.0` | ✅ | ✅ | `NATS.Client.Core` 2.x |
-| `EricksonLopez.Outbox.Brokers.RedisStreams` | `net10.0` | ✅ | ✅ | `StackExchange.Redis` 2.x |
+| `EricksonLopez.Outbox.Brokers.Nats` | `net10.0` | ✅ | ✅ | `NATS.Client.Core` `3.x` (`3.4.1`) |
+| `EricksonLopez.Outbox.Brokers.RedisStreams` | `net10.0` | ✅ | ✅ | `StackExchange.Redis` `3.x` (`3.3.1`) |
 | `EricksonLopez.Outbox.MassTransit` | `net10.0` | ❌ | ❌ | Host dependent (`IsAotCompatible=false`) |
 | `EricksonLopez.Outbox.Mediator` | `net10.0` | ✅ | ✅ | Source-generated `EricksonLopez.Mediator` adapter |
 | `EricksonLopez.Outbox.MediatR` | `net10.0` | ❌ | ❌ | Legacy non-AOT adapter ([ADR-036](https://github.com/ericksonlopezf/dotnet-outbox/blob/main/docs/adr/036-legacy-mediatr-adapter-non-aot-deprecation.md)) |
@@ -934,14 +934,14 @@ All 44 packable `src/` packages with their exact `<PackageId>`, target framework
 | **Apache Kafka** | `Brokers.Kafka` | `Confluent.Kafka` 2.x | At-Least-Once |
 | **Azure Service Bus** | `Brokers.AzureServiceBus` | `Azure.Messaging.ServiceBus` 7.x | At-Least-Once |
 | **Azure Event Hubs** | `Brokers.AzureEventHubs` | `Azure.Messaging.EventHubs` 5.x | At-Least-Once |
-| **AWS SQS** | `Brokers.AwsSqs` | `AWSSDK.SQS` 3.x | At-Least-Once |
-| **Google Pub/Sub** | `Brokers.GooglePubSub` | `Google.Cloud.PubSub.V1` 3.x | At-Least-Once |
-| **NATS** | `Brokers.Nats` | `NATS.Client.Core` 2.x | At-Least-Once |
-| **Redis Streams** | `Brokers.RedisStreams` | `StackExchange.Redis` 2.x | At-Least-Once |
+| **AWS SQS** | `Brokers.AwsSqs` | `AWSSDK.SQS` `4.x` (`4.1.100.2`) | At-Least-Once |
+| **Google Pub/Sub** | `Brokers.GooglePubSub` | `Google.Cloud.PubSub.V1` `3.x` (`3.40.0`) | At-Least-Once |
+| **NATS** | `Brokers.Nats` | `NATS.Client.Core` `3.x` (`3.4.1`) | At-Least-Once |
+| **Redis Streams** | `Brokers.RedisStreams` | `StackExchange.Redis` `3.x` (`3.3.1`) | At-Least-Once |
 
 ---
 
-> **Target Framework & Lifecycle Policy**: Pure `.NET 10` (`net10.0` Modern LTS) runtime floor with zero legacy polyfills and 100% Native AOT & trimming compliance — alongside `.NET Standard 2.0` (`netstandard2.0`) exclusively for Roslyn analyzers and incremental source generators.
+> **Target Framework & Lifecycle Policy**: Pure `.NET 10` (`net10.0` Modern LTS) runtime floor with `26` of `42` runtime packages declaring `<IsAotCompatible>true</IsAotCompatible>` (plus `16` reflection/driver/ORM adapters explicitly marked `<IsAotCompatible>false</IsAotCompatible>`) — alongside `.NET Standard 2.0` (`netstandard2.0`) exclusively for Roslyn analyzers and incremental source generators.
 
 ## 🏛️ Architecture & Design Principles
 

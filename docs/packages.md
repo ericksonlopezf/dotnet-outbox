@@ -80,25 +80,25 @@ is always resolved from `Directory.Packages.props`.
 | ORM | `Microsoft.EntityFrameworkCore.Relational` | `10.0.12` |
 | Database | `Npgsql` | `10.0.3` |
 | Database | `Microsoft.Data.SqlClient` | `7.1.0` |
-| Database | `Microsoft.Data.Sqlite` | `10.0.12` |
+| Database | `Microsoft.Data.Sqlite` | `11.0.1` |
 | Database | `MySqlConnector` | `2.6.2` |
-| Database | `Oracle.ManagedDataAccess.Core` | `23.26.301` |
+| Database | `Oracle.ManagedDataAccess.Core` | `23.26.401` |
 | Database | `MongoDB.Driver` | `3.12.0` |
-| Broker | `RabbitMQ.Client` | `7.2.2` |
-| Broker | `Confluent.Kafka` | `2.15.1` |
+| Broker | `RabbitMQ.Client` | `7.3.1` |
+| Broker | `Confluent.Kafka` | `2.16.0` |
 | Broker | `Azure.Messaging.ServiceBus` | `7.21.0` |
 | Broker | `Azure.Messaging.EventHubs` | `5.12.2` |
-| Broker | `AWSSDK.SQS` | `4.0.100.14` |
-| Broker | `Google.Cloud.PubSub.V1` | `3.38.0` |
-| Broker | `NATS.Client.Core` | `3.2.0` |
+| Broker | `AWSSDK.SQS` | `4.1.100.2` |
+| Broker | `Google.Cloud.PubSub.V1` | `3.40.0` |
+| Broker | `NATS.Client.Core` | `3.4.1` |
 | Broker | `StackExchange.Redis` | `3.3.1` |
 | Broker | `MassTransit` | `9.2.2` |
 | Mediator | `EricksonLopez.Mediator` | `3.0.0` |
 | Events | `EricksonLopez.Events.Contracts` | `3.0.0` |
-| Serializer | `protobuf-net` | `3.4.30` |
+| Serializer | `protobuf-net` | `3.4.68` |
 | Serializer | `MessagePack` | `3.1.10` |
 | Roslyn | `Microsoft.CodeAnalysis.CSharp` | `5.9.0` |
-| Build | `Microsoft.SourceLink.GitHub` | `10.0.401` |
+| Build | `Microsoft.SourceLink.GitHub` | `11.0.101` |
 | Testing | `AwesomeAssertions` | `9.6.0` |
 | Testing | `xunit` | `2.9.3` |
 | Testing | `Testcontainers` | `4.15.0` |
@@ -121,10 +121,10 @@ based on **Conventional Commits** (`feat:`, `fix:`, `feat!:` for breaking change
 It reads and writes `.release-please-manifest.json` and `.release-please-config.json`.
 
 > [!IMPORTANT]
-> Release Please tracks the published baseline in `.release-please-manifest.json` (currently `3.0.0`), while `Directory.Build.props` prepares the next major `<VersionPrefix>4.0.0</VersionPrefix>` release train and keeps `PackageValidationBaselineVersion` commented out until the first `4.0.0` NuGet baseline is live.
+> Release Please tracks the published baseline in `.release-please-manifest.json` (`4.0.0`, with all `44` packages published to NuGet.org at `4.0.0`), matching `<VersionPrefix>4.0.0</VersionPrefix>` in `Directory.Build.props`.
 >
-> **How to activate API compatibility validation after the `4.0.0` publish**:
-> 1. Confirm the package is live on NuGet.org at `4.0.0`.
+> **Enabling `Microsoft.DotNet.ApiCompat` validation for `4.0.x` maintenance releases**:
+> 1. Confirm all target packages resolve cleanly on NuGet.org at `4.0.0`.
 > 2. Uncomment `<PackageValidationBaselineVersion>` in `Directory.Build.props` and set it to `4.0.0`:
 >    `<PackageValidationBaselineVersion>4.0.0</PackageValidationBaselineVersion>`
 > 3. Commit and push so `Microsoft.DotNet.ApiCompat` automatically validates backwards-compatibility on every build.
@@ -137,9 +137,9 @@ It reads and writes `.release-please-manifest.json` and `.release-please-config.
 
 | Mechanism | Detail |
 |---|---|
-| **Strong Name Signing** | All assemblies are signed with `EricksonLopez.snk` when the `SNK_KEY` CI secret is set. The `.snk` file is not stored in the repository — it is base64-decoded from the secret at build time. |
-| **OIDC Trusted Publishing** | The `publish.yml` workflow uses `NuGet/login@v1` with OIDC (no static API key). The `NUGET_API_KEY` secret does **not** exist in this repository. |
-| **Sigstore Attestation** | Every `.nupkg` receives a Sigstore provenance attestation via `actions/attest-build-provenance@v2`. |
+| **Strong Name Signing** | `EricksonLopez.snk` (`596` bytes) is committed at the repository root (`PublicKeyToken=f3a287785b2818a1`). `Directory.Build.props` uses `<SignAssembly>true</SignAssembly>` with `<PublicSign>true</PublicSign>` by default on local/PR builds; `publish.yml` explicitly sets `PublicSign=false` during release builds (and optionally writes `SNK_KEY` if configured). |
+| **OIDC Trusted Publishing** | The `publish.yml` workflow uses SHA-pinned `NuGet/login@v1.2.0` (`8d196754b4036150537f80ac539e15c2f1028841`) with OIDC (no static API key). The `NUGET_API_KEY` secret does **not** exist in this repository. |
+| **Sigstore Attestation** | Every `.nupkg` and `.snupkg` receives a Sigstore provenance attestation via SHA-pinned `actions/attest-build-provenance@v4.2.2` (`4d101475d8b20a2381f78447822ac1eab6504dd8`). |
 | **Package Validation** | `<EnablePackageValidation>true</EnablePackageValidation>` in `Directory.Build.props` catches breaking API surface changes between package versions. |
 | **NuGet Audit** | `NuGetAudit=true` with `NuGetAuditMode=all` and `NuGetAuditLevel=low` — any CVE in any dependency (including transitive) fails the build. |
 

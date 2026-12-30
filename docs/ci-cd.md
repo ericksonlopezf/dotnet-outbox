@@ -154,8 +154,8 @@ flowchart TD
   2. Runs test suite with `--configuration Release`.
   3. Uploads verification coverage report to Codecov (`publish-gate` flag).
 - **Packaging**: Packs all 44 packable projects in Release mode with Strong Name signing.
-- **Supply Chain Attestation**: Invokes `actions/attest-build-provenance@v2` generating SLSA / Sigstore cryptographic build provenance.
-- **Publishing**: Uses GitHub OIDC trusted publishing with `NuGet/login@v1` and pushes packages to NuGet.org with `--skip-duplicate`.
+- **Supply Chain Attestation**: Invokes `actions/attest-build-provenance@v4.2.2` generating SLSA / Sigstore cryptographic build provenance.
+- **Publishing**: Uses GitHub OIDC trusted publishing with `NuGet/login@v1.2.0` and pushes packages to NuGet.org with `--skip-duplicate`.
 
 ---
 
@@ -171,7 +171,7 @@ The following secrets are referenced across workflows:
 | `GITHUB_TOKEN` | `dotnet-build-test.yml`, `release-please.yml`, `mutation-testing.yml` | Built-in GitHub token for PR decoration, commit status posting, and release management |
 
 > [!NOTE]
-> No static `NUGET_API_KEY` is required. The repository uses **GitHub OIDC Trusted Publishing** (`NuGet/login@v1`), eliminating long-lived API tokens.
+> No static `NUGET_API_KEY` is required. The repository uses **GitHub OIDC Trusted Publishing** (`NuGet/login@v1.2.0`), eliminating long-lived API tokens.
 
 ---
 
@@ -198,6 +198,6 @@ The repository adheres to **trunk-based development**. Features and bug fixes me
    <NuGetAuditMode>all</NuGetAuditMode>
    <NuGetAuditLevel>low</NuGetAuditLevel>
    ```
-4. **Cryptographic Signing**: All published assemblies are strongly named using RSA key pairs (`EricksonLopez.snk`).
-5. **Sigstore Attestation**: Build provenance is attested via `actions/attest-build-provenance@v2` for every published `.nupkg`.
+4. **Cryptographic Signing**: All published assemblies are strongly named using `EricksonLopez.snk` (committed at root with `PublicSign=true` by default; `publish.yml` sets `PublicSign=false` and optionally overrides from `SNK_KEY`).
+5. **Sigstore Attestation**: Build provenance is attested via `actions/attest-build-provenance@v4.2.2` for every published `.nupkg`.
 6. **Keyless Publishing**: OIDC token exchange with NuGet.org replaces static credential storage.

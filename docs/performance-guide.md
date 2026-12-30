@@ -95,7 +95,7 @@ dotnet run -c Release
 > infrastructure overhead only (in-memory, no I/O). They do **not** measure network latency,
 > database performance, or broker throughput.
 >
-> **Environment:** .NET 10.0 (X64 RyuJIT), BenchmarkDotNet v0.13.12, Windows 11
+> **Historical Snapshot Environment (`benchmarks/results/results/`):** .NET 10.0 (X64 RyuJIT), BenchmarkDotNet v0.13.12, Windows 11. See [benchmark-results.md](benchmark-results.md) for the current `BenchmarkDotNet v0.15.8` measurements.
 
 ### A. Serialization (Isolated)
 

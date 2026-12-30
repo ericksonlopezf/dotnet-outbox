@@ -1,10 +1,10 @@
 <!-- Copyright © Erickson Lopez. MIT License. -->
 
-# Performance Guide
+# Performance Overview
 
-This guide covers performance tuning for `EricksonLopez.Outbox` in production environments, including PostgreSQL-specific optimizations and reproducible benchmark results.
+This document outlines the core performance architecture of `EricksonLopez.Outbox` alongside historical and current BenchmarkDotNet telemetry (`BenchmarkDotNet v0.15.8` on `.NET 10.0` in [`benchmarks/EricksonLopez.Outbox.Benchmarks/BenchmarkDotNet.Artifacts/results/`](../benchmarks/EricksonLopez.Outbox.Benchmarks/BenchmarkDotNet.Artifacts/results/) and historical `v0.13.12` snapshots under `benchmarks/results/results/`).
 
-> **📊 Benchmark Results:** For comparative performance data against CAP and NServiceBus (measured with BenchmarkDotNet on .NET 10), see [benchmark-results.md](benchmark-results.md).
+> **📊 Detailed Results & Production Tuning:** See [benchmark-results.md](benchmark-results.md) for full `v0.15.8` comparative tables and [performance-guide.md](performance-guide.md) for hands-on PostgreSQL and dispatcher tuning recipes.
 
 ---
 
